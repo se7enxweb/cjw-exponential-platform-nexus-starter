@@ -2,6 +2,7 @@
 /**
  * File containing the eZContentClass class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -288,7 +289,14 @@ class eZContentClass extends eZPersistentObject
             $languageCode = eZContentObject::defaultLanguage();
         }
 
-        $object = eZContentObject::create( ezpI18n::tr( "kernel/contentclass", "New %1", null, array( $this->name( $languageCode ) ) ),
+        // A class without a name in this language falls back to its name in the prioritized languages
+        $className = $this->name( $languageCode );
+        if ( trim( $className ) === '' )
+        {
+            $className = $this->name();
+        }
+
+        $object = eZContentObject::create( ezpI18n::tr( "kernel/contentclass", "New %1", null, array( $className ) ),
                                            $this->attribute( "id" ),
                                            $userID,
                                            $sectionID,
@@ -302,51 +310,61 @@ class eZContentClass extends eZPersistentObject
 
         $db = eZDB::instance();
         $db->begin();
-
-        $object->store();
-        $object->assignDefaultStates();
-        $object->setName( ezpI18n::tr( "kernel/contentclass", "New %1", null, array( $this->name( $languageCode ) ) ), false, $languageCode );
-
-        if ( !$versionNumber )
+        try
         {
-            $version = $object->createInitialVersion( $userID, $languageCode );
-        }
-        else
-        {
-            $version = eZContentObjectVersion::create( $object->attribute( "id" ), $userID, $versionNumber, $languageCode );
-        }
-        if ( $versionStatus !== false )
-        {
-            $version->setAttribute( 'status', $versionStatus );
-        }
 
-        $version->store();
+            $object->store();
+            $object->assignDefaultStates();
+            $object->setName( ezpI18n::tr( "kernel/contentclass", "New %1", null, array( $className ) ), false, $languageCode );
 
-        foreach ( $attributes as $attribute )
-        {
-            $attribute->instantiate( $object->attribute( 'id' ), $languageCode );
-        }
-
-        if ( isset( $user ) && $user instanceof eZUser && $user->isAnonymous() )
-        {
-            $createdObjectIDList = eZPreferences::value( 'ObjectCreationIDList' );
-            if ( !$createdObjectIDList )
+            if ( !$versionNumber )
             {
-                $createdObjectIDList = array( $object->attribute( 'id' ) );
+                $version = $object->createInitialVersion( $userID, $languageCode );
             }
             else
             {
-                $createdObjectIDList = unserialize( $createdObjectIDList );
-                $createdObjectIDList[] = $object->attribute( 'id' );
+                $version = eZContentObjectVersion::create( $object->attribute( "id" ), $userID, $versionNumber, $languageCode );
             }
-            eZPreferences::setValue( 'ObjectCreationIDList', serialize( $createdObjectIDList ) );
-        }
+            if ( $versionStatus !== false )
+            {
+                $version->setAttribute( 'status', $versionStatus );
+            }
 
+            $version->store();
+
+            foreach ( $attributes as $attribute )
+            {
+                $attribute->instantiate( $object->attribute( 'id' ), $languageCode );
+            }
+
+            if ( isset( $user ) && $user instanceof eZUser && $user->isAnonymous() )
+            {
+                $createdObjectIDList = eZPreferences::value( 'ObjectCreationIDList' );
+                if ( !$createdObjectIDList )
+                {
+                    $createdObjectIDList = array( $object->attribute( 'id' ) );
+                }
+                else
+                {
+                    $createdObjectIDList = unserialize( $createdObjectIDList );
+                    $createdObjectIDList[] = $object->attribute( 'id' );
+                }
+                eZPreferences::setValue( 'ObjectCreationIDList', serialize( $createdObjectIDList ) );
+            }
+
+        }
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
         return $object;
     }
 
-    function canInstantiateClasses()
+    static function canInstantiateClasses()
     {
         $accessResult = eZUser::currentUser()->hasAccessTo( 'content' , 'create' );
         $canInstantiateClasses = 1;
@@ -771,12 +789,25 @@ class eZContentClass extends eZPersistentObject
             return $classList;
         }
 
-        // If $asObject is true we fetch all fields in class
-        $fields = $asObject ? "cc.*" : "cc.id, $classNameFilter[nameField]";
+        // If $asObject is true we fetch all fields in class. The name the list is ordered by is selected too:
+        // PostgreSQL (and MySQL with ONLY_FULL_GROUP_BY) refuse SELECT DISTINCT with an ORDER BY expression that is not
+        // in the select list ("for SELECT DISTINCT, ORDER BY expressions must appear in select list"), and the query
+        // failed there, so no class was found at all.
+        $fields = $asObject ? "cc.*, $classNameFilter[nameField] AS hd_sort_name" : "cc.id, $classNameFilter[nameField]";
         $rows = $db->arrayQuery( "SELECT DISTINCT $fields " .
                                  "FROM ezcontentclass cc$filterTableSQL, $classNameFilter[from] " .
                                  "WHERE cc.version = " . eZContentClass::VERSION_STATUS_DEFINED . "$filterSQL AND $classNameFilter[where]" .
-                                 "ORDER BY $classNameFilter[nameField] ASC" );
+                                 "ORDER BY " . ( $asObject ? 'hd_sort_name' : $classNameFilter['nameField'] ) . " ASC" );
+        if ( !is_array( $rows ) )
+        {
+            eZDebug::writeError( 'The content classes could not be fetched: ' . $db->errorMessage(), __METHOD__ );
+            return array();
+        }
+        if ( $asObject )
+        {
+            foreach ( $rows as $key => $row )
+                unset( $rows[$key]['hd_sort_name'] );
+        }
 
         $classList = eZPersistentObject::handleRows( $rows, 'eZContentClass', $asObject );
         return $classList;
@@ -813,13 +844,23 @@ class eZContentClass extends eZPersistentObject
         $temporaryClasses = eZContentClass::fetchList( $version, true );
         $db = eZDB::instance();
         $db->begin();
-        foreach ( $temporaryClasses as $class )
+        try
         {
-            $class->remove( true, $version );
-        }
-        eZPersistentObject::removeObject( eZContentClassAttribute::definition(),
-                                          array( 'version' => $version ) );
+            foreach ( $temporaryClasses as $class )
+            {
+                $class->remove( true, $version );
+            }
+            eZPersistentObject::removeObject( eZContentClassAttribute::definition(),
+                                              array( 'version' => $version ) );
 
+        }
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
     }
 
@@ -955,9 +996,19 @@ You will need to change the class of the node by using the swap functionality.' 
         {
             $db = eZDB::instance();
             $db->begin();
-            foreach( $removeAttributes as $attribute )
+            try
             {
-                $attribute->removeThis();
+                foreach( $removeAttributes as $attribute )
+                {
+                    $attribute->removeThis();
+                }
+            }
+            catch ( Throwable $e )
+            {
+                // nothing of a transaction that failed half way is committed by a later commit()
+                if ( $db->transactionCounter() > 0 )
+                    $db->rollback();
+                throw $e;
             }
             $db->commit();
         }
@@ -973,22 +1024,32 @@ You will need to change the class of the node by using the swap functionality.' 
 
             $db = eZDB::instance();
             $db->begin();
-            foreach ( $classAttributes as $classAttribute )
+            try
             {
-                $dataType = $classAttribute->dataType();
-                if ( $dataType === null )
+                foreach ( $classAttributes as $classAttribute )
                 {
-                    eZDebug::writeError(
-                        "Skipping removal of class attribute for non-existent datatype " . $classAttribute->DataTypeString,
-                        __METHOD__
-                    );
-                    continue;
+                    $dataType = $classAttribute->dataType();
+                    if ( $dataType === null )
+                    {
+                        eZDebug::writeError(
+                            "Skipping removal of class attribute for non-existent datatype " . $classAttribute->DataTypeString,
+                            __METHOD__
+                        );
+                        continue;
+                    }
+                    $dataType->deleteStoredClassAttribute( $classAttribute, $version );
                 }
-                $dataType->deleteStoredClassAttribute( $classAttribute, $version );
+                eZPersistentObject::removeObject( eZContentClassAttribute::definition(),
+                                                  array( 'contentclass_id' => $contentClassID,
+                                                         'version' => $version ) );
             }
-            eZPersistentObject::removeObject( eZContentClassAttribute::definition(),
-                                              array( 'contentclass_id' => $contentClassID,
-                                                     'version' => $version ) );
+            catch ( Throwable $e )
+            {
+                // nothing of a transaction that failed half way is committed by a later commit()
+                if ( $db->transactionCounter() > 0 )
+                    $db->rollback();
+                throw $e;
+            }
             $db->commit();
         }
     }
@@ -1017,37 +1078,47 @@ You will need to change the class of the node by using the swap functionality.' 
 
         $db = eZDB::instance();
         $db->begin();
-
-        if ( is_array( $store_childs ) ||
-             $store_childs )
+        try
         {
-            if ( is_array( $store_childs ) )
+
+            if ( is_array( $store_childs ) ||
+                 $store_childs )
             {
-                $attributes = $store_childs;
-            }
-            else
-            {
-                $attributes = $this->fetchAttributes();
+                if ( is_array( $store_childs ) )
+                {
+                    $attributes = $store_childs;
+                }
+                else
+                {
+                    $attributes = $this->fetchAttributes();
+                }
+
+               foreach( $attributes as $attribute )
+               {
+                   if ( is_object ( $attribute ) )
+                       $attribute->store();
+               }
             }
 
-           foreach( $attributes as $attribute )
-           {
-               if ( is_object ( $attribute ) )
-                   $attribute->store();
-           }
+            $handler = eZExpiryHandler::instance();
+            $handler->setTimestamp( 'user-class-cache', time() );
+            $handler->store();
+
+            $this->setAttribute( 'serialized_name_list', $this->NameList->serializeNames() );
+            $this->setAttribute( 'serialized_description_list', $this->DescriptionList->serializeNames() );
+
+            parent::store( $fieldFilters );
+
+            $this->NameList->store( $this );
+
         }
-
-        $handler = eZExpiryHandler::instance();
-        $handler->setTimestamp( 'user-class-cache', time() );
-        $handler->store();
-
-        $this->setAttribute( 'serialized_name_list', $this->NameList->serializeNames() );
-        $this->setAttribute( 'serialized_description_list', $this->DescriptionList->serializeNames() );
-
-        parent::store( $fieldFilters );
-
-        $this->NameList->store( $this );
-
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
     }
 
@@ -1127,55 +1198,88 @@ You will need to change the class of the node by using the swap functionality.' 
 
         $db = eZDB::instance();
         $db->begin();
-
-        // Before removing anything from the attributes, load attribute information
-        // which might otherwise not accessible when recreating them below.
-        // See issue #18164
-        foreach ( $attributes as $attribute )
+        try
         {
-            $attribute->content();
-        }
 
-        $this->removeAttributes( false, $version );
-        $this->removeAttributes( false, $previousVersion );
-        $this->remove( false );
-        $this->setVersion( $version, $attributes );
-        $this->setAttribute( "modifier_id", eZUser::currentUser()->attribute( "contentobject_id" ) );
-        $this->setAttribute( "modified", time() );
-        $this->adjustAttributePlacements( $attributes );
-        foreach( $attributes as $attribute )
+            // The attributes of the defined class before this store: a field it loses stays in the contract of the APIs,
+            // deprecated, until the next release (expContentApiRetiredFields)
+            $definedBefore = array();
+            if ( (int)$version === eZContentClass::VERSION_STATUS_DEFINED && class_exists( 'expContentApiRetiredFields' ) )
+            {
+                foreach ( eZContentClassAttribute::fetchFilteredList( array( 'contentclass_id' => $this->ID,
+                                                                             'version' => eZContentClass::VERSION_STATUS_DEFINED ) ) as $definedAttribute )
+                    $definedBefore[(string)$definedAttribute->attribute( 'identifier' )] = array( 'datatype' => (string)$definedAttribute->attribute( 'data_type_string' ),
+                                                                                                 'name' => (string)$definedAttribute->attribute( 'name' ) );
+            }
+
+            // Before removing anything from the attributes, load attribute information
+            // which might otherwise not accessible when recreating them below.
+            // See issue #18164
+            foreach ( $attributes as $attribute )
+            {
+                $attribute->content();
+            }
+
+            $this->removeAttributes( false, $version );
+            $this->removeAttributes( false, $previousVersion );
+            $this->remove( false );
+            $this->setVersion( $version, $attributes );
+            $this->setAttribute( "modifier_id", eZUser::currentUser()->attribute( "contentobject_id" ) );
+            $this->setAttribute( "modified", time() );
+            $this->adjustAttributePlacements( $attributes );
+            foreach( $attributes as $attribute )
+            {
+                $attribute->storeVersioned( $version );
+            }
+
+            // Set contentobject_name to something sensible if it is missing
+            if ( count( $attributes ) > 0 && trim( $this->attribute( 'contentobject_name' ) ) == '' )
+            {
+                $this->setAttribute( 'contentobject_name', '<' . $attributes[0]->attribute( 'identifier' ) . '>' );
+            }
+
+            // Recreate class member entries
+            eZContentClassClassGroup::removeClassMembers( $this->ID, $version );
+
+            foreach( eZContentClassClassGroup::fetchGroupList( $this->ID, $previousVersion ) as $classgroup )
+            {
+                $classgroup->setAttribute( 'contentclass_version', $version );
+                $classgroup->store();
+            }
+            eZContentClassClassGroup::removeClassMembers( $this->ID, $previousVersion );
+
+            $handler = eZExpiryHandler::instance();
+            $time = time();
+            $handler->setTimestamp( 'user-class-cache', $time );
+            $handler->setTimestamp( 'class-identifier-cache', $time );
+            $handler->setTimestamp( 'sort-key-cache', $time );
+            $handler->store();
+            // a defined class changed: the contract of the APIs (OpenAPI document, GraphQL schema) changes with it
+            if ( (int)$version === eZContentClass::VERSION_STATUS_DEFINED && class_exists( 'expContentApi' ) )
+            {
+                if ( $definedBefore && class_exists( 'expContentApiRetiredFields' ) )
+                {
+                    $storedIdentifiers = array();
+                    foreach ( $attributes as $attribute )
+                        $storedIdentifiers[] = (string)$attribute->attribute( 'identifier' );
+                    expContentApiRetiredFields::recordStore( (string)$this->attribute( 'identifier' ), $definedBefore, $storedIdentifiers );
+                }
+                expContentApi::classChanged( array( (int)$this->ID ) );
+            }
+
+            $this->setAttribute( 'serialized_name_list', $this->NameList->serializeNames() );
+            $this->setAttribute( 'serialized_description_list', $this->DescriptionList->serializeNames() );
+            parent::store();
+            $this->NameList->store( $this );
+
+        }
+        catch ( Throwable $e )
         {
-            $attribute->storeVersioned( $version );
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
         }
-
-        // Set contentobject_name to something sensible if it is missing
-        if ( count( $attributes ) > 0 && trim( $this->attribute( 'contentobject_name' ) ) == '' )
-        {
-            $this->setAttribute( 'contentobject_name', '<' . $attributes[0]->attribute( 'identifier' ) . '>' );
-        }
-
-        // Recreate class member entries
-        eZContentClassClassGroup::removeClassMembers( $this->ID, $version );
-
-        foreach( eZContentClassClassGroup::fetchGroupList( $this->ID, $previousVersion ) as $classgroup )
-        {
-            $classgroup->setAttribute( 'contentclass_version', $version );
-            $classgroup->store();
-        }
-        eZContentClassClassGroup::removeClassMembers( $this->ID, $previousVersion );
-
-        $handler = eZExpiryHandler::instance();
-        $time = time();
-        $handler->setTimestamp( 'user-class-cache', $time );
-        $handler->setTimestamp( 'class-identifier-cache', $time );
-        $handler->setTimestamp( 'sort-key-cache', $time );
-        $handler->store();
-
-        $this->setAttribute( 'serialized_name_list', $this->NameList->serializeNames() );
-        $this->setAttribute( 'serialized_description_list', $this->DescriptionList->serializeNames() );
-        parent::store();
-        $this->NameList->store( $this );
-
         $db->commit();
 
         eZContentCacheManager::clearAllContentCache();
@@ -1458,6 +1562,8 @@ You will need to change the class of the node by using the swap functionality.' 
     {
         if ( !isset( $this->DataMap[$this->Version] ) )
         {
+            if ( !is_array( $this->DataMap ) )
+                $this->DataMap = array();
             $attributes = $this->fetchAttributes( false, true, $this->Version );
             foreach ( $attributes as $attribute )
             {
@@ -1555,8 +1661,9 @@ You will need to change the class of the node by using the swap functionality.' 
         {
             $length = self::CONTENT_OBJECT_NAME_MAX_LENGTH;
         }
-        $nameResolver = new eZNamePatternResolver( $contentObjectNamePattern, $contentObject, $version, $translation );
-        $contentObjectName = $nameResolver->resolveNamePattern( $length, $sequence );
+        // a resolver class named in the pattern ({ClassName}, content.ini [NamePatternSettings]) or the tokens.
+        // Portions derived from LoveStack (mugoweb/ezpublish-legacy, commit 95d86f5990), Copyright (C) Mugo Web, GPL v2
+        $contentObjectName = eZNamePatternResolver::resolve( $contentObjectNamePattern, $contentObject, $version, $translation, $length, $sequence );
 
         return $contentObjectName;
     }
@@ -1582,8 +1689,7 @@ You will need to change the class of the node by using the swap functionality.' 
         }
 
         $length = (int) eZINI::instance()->variable('URLTranslator', 'UrlAliasNameLimit');
-        $nameResolver = new eZNamePatternResolver( $urlAliasNamePattern, $contentObject, $version, $translation );
-        $urlAliasName = $nameResolver->resolveNamePattern( $length );
+        $urlAliasName = eZNamePatternResolver::resolve( $urlAliasNamePattern, $contentObject, $version, $translation, $length );
 
         return $urlAliasName;
     }
@@ -1759,61 +1865,71 @@ You will need to change the class of the node by using the swap functionality.' 
     {
         $db = eZDB::instance();
         $db->begin();
-
-        $languageLocale = false;
-        if ( $languageID )
+        try
         {
-            $language = eZContentLanguage::fetch( $languageID );
-            $languageLocale = $language->attribute( 'locale' );
-        }
 
-        if ( $languageID )
-        {
-            $this->setAttribute( 'language_mask', (int)$this->attribute( 'language_mask' ) | 1 );
-            $this->NameList->setAlwaysAvailableLanguage( $languageLocale );
-            $this->DescriptionList->setAlwaysAvailableLanguage( $languageLocale );
-        }
-        else
-        {
-            $this->setAttribute( 'language_mask', (int)$this->attribute( 'language_mask' ) & ~1 );
-            $this->NameList->setAlwaysAvailableLanguage( false );
-            $this->DescriptionList->setAlwaysAvailableLanguage( false );
-        }
-        $this->store();
+            $languageLocale = false;
+            if ( $languageID )
+            {
+                $language = eZContentLanguage::fetch( $languageID );
+                $languageLocale = $language->attribute( 'locale' );
+            }
 
-        $classID = $this->attribute( 'id' );
-        $version = $this->attribute( 'version' );
+            if ( $languageID )
+            {
+                $this->setAttribute( 'language_mask', (int)$this->attribute( 'language_mask' ) | 1 );
+                $this->NameList->setAlwaysAvailableLanguage( $languageLocale );
+                $this->DescriptionList->setAlwaysAvailableLanguage( $languageLocale );
+            }
+            else
+            {
+                $this->setAttribute( 'language_mask', (int)$this->attribute( 'language_mask' ) & ~1 );
+                $this->NameList->setAlwaysAvailableLanguage( false );
+                $this->DescriptionList->setAlwaysAvailableLanguage( false );
+            }
+            $this->store();
 
-        $attributes = $this->fetchAttributes();
-        foreach( $attributes as $attribute )
-        {
-            $attribute->setAlwaysAvailableLanguage( $languageLocale );
-            $attribute->store();
-        }
+            $classID = $this->attribute( 'id' );
+            $version = $this->attribute( 'version' );
 
-        // reset 'always available' flag
-        $sql = "UPDATE ezcontentclass_name SET language_id=";
-        if ( $db->databaseName() == 'oracle' )
-        {
-            $sql .= "bitand( language_id, -2 )";
-        }
-        else
-        {
-            $sql .= "language_id & ~1";
-        }
-        $sql .= " WHERE contentclass_id = '$classID' AND contentclass_version = '$version'";
-        $db->query( $sql );
+            $attributes = $this->fetchAttributes();
+            foreach( $attributes as $attribute )
+            {
+                $attribute->setAlwaysAvailableLanguage( $languageLocale );
+                $attribute->store();
+            }
 
-        if ( $languageID != false )
-        {
-            $newLanguageID = $languageID | 1;
+            // reset 'always available' flag
+            $sql = "UPDATE ezcontentclass_name SET language_id=";
+            if ( $db->databaseName() == 'oracle' )
+            {
+                $sql .= "bitand( language_id, -2 )";
+            }
+            else
+            {
+                $sql .= "language_id & ~1";
+            }
+            $sql .= " WHERE contentclass_id = '$classID' AND contentclass_version = '$version'";
+            $db->query( $sql );
 
-            $sql = "UPDATE ezcontentclass_name
+            if ( $languageID != false )
+            {
+                $newLanguageID = $languageID | 1;
+
+                $sql = "UPDATE ezcontentclass_name
                     SET language_id='$newLanguageID'
                 WHERE language_id='$languageID' AND contentclass_id = '$classID' AND contentclass_version = '$version'";
-            $db->query( $sql );
-        }
+                $db->query( $sql );
+            }
 
+        }
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
     }
 
@@ -1901,34 +2017,44 @@ You will need to change the class of the node by using the swap functionality.' 
 
         $db = eZDB::instance();
         $db->begin();
+        try
+        {
 
-        $classID = $this->attribute( 'id' );
-        $languageID = $language->attribute( 'id' );
+            $classID = $this->attribute( 'id' );
+            $languageID = $language->attribute( 'id' );
 
-        // change language_mask of the object
-        $languageMask = (int) $this->attribute( 'language_mask' );
-        $languageMask = (int) $languageMask & ~ (int) $languageID;
-        $this->setAttribute( 'language_mask', $languageMask );
+            // change language_mask of the object
+            $languageMask = (int) $this->attribute( 'language_mask' );
+            $languageMask = (int) $languageMask & ~ (int) $languageID;
+            $this->setAttribute( 'language_mask', $languageMask );
 
-        // Remove all names in the language
-        $db->query( "DELETE FROM ezcontentclass_name
+            // Remove all names in the language
+            $db->query( "DELETE FROM ezcontentclass_name
                      WHERE contentclass_id='$classID'
                        AND language_id='$languageID'" );
 
-        $languageLocale = $language->attribute( 'locale' );
-        $this->NameList->removeName( $languageLocale );
-        $this->DescriptionList->removeName( $languageLocale );
+            $languageLocale = $language->attribute( 'locale' );
+            $this->NameList->removeName( $languageLocale );
+            $this->DescriptionList->removeName( $languageLocale );
 
-        $this->store();
+            $this->store();
 
-        // Remove names for attributes in the language
-        $attributes = $this->fetchAttributes();
-        foreach ( $attributes as $attribute )
-        {
-            $attribute->removeTranslation( $languageLocale );
-            $attribute->store();
+            // Remove names for attributes in the language
+            $attributes = $this->fetchAttributes();
+            foreach ( $attributes as $attribute )
+            {
+                $attribute->removeTranslation( $languageLocale );
+                $attribute->store();
+            }
+
         }
-
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
 
         return true;
@@ -1994,10 +2120,15 @@ You will need to change the class of the node by using the swap functionality.' 
      */
     protected static function classIdentifiersHash()
     {
+        // read from another database than the global one now (a script or a test that switched the global database):
+        // its ids are not this database's
+        if ( self::$identifierHash !== null && eZDB::hasInstance() && self::$identifierHashDatabase !== (string)eZDB::instance()->DB )
+            self::$identifierHash = null;
         if ( self::$identifierHash === null )
         {
             $db = eZDB::instance();
-            $dbName = md5( $db->DB );
+            self::$identifierHashDatabase = (string)$db->DB;
+            $dbName = md5( (string)$db->DB );
 
             $cacheDir = eZSys::cacheDirectory();
             $phpCache = new eZPHPCreator( $cacheDir,
@@ -2057,7 +2188,7 @@ You will need to change the class of the node by using the swap functionality.' 
         $db = eZDB::instance();
 
         $version = self::VERSION_STATUS_DEFINED;
-        $escapedDataTypeString = $db->escapeString( $dataTypeString );
+        $escapedDataTypeString = $db->databaseName() === 'mongo' ? $dataTypeString : $db->escapeString( $dataTypeString );
 
         $sql = "SELECT DISTINCT contentclass_id
                 FROM ezcontentclass_attribute
@@ -2199,6 +2330,13 @@ You will need to change the class of the node by using the swap functionality.' 
      * In-memory cache for class identifiers / id matching
      */
     private static $identifierHash = null;
+
+    /**
+     * The name of the database $identifierHash was read from
+     *
+     * @var string|null
+     */
+    private static $identifierHashDatabase = null;
 }
 
 ?>

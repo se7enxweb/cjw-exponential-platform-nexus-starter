@@ -2,6 +2,7 @@
 /**
  * File containing the eZPreferences class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -37,10 +38,18 @@ class eZPreferences
     */
     static function setValue( $name, $value, $storeUserID = false )
     {
+        // A preference is found by its name: one without a name can never be
+        // read and, on Oracle, comes back with NULL for a name. user/preferences/set
+        // without a key used to store one.
+        if ( $name === null || trim( (string)$name ) === '' )
+        {
+            eZDebug::writeWarning( 'A preference needs a name, nothing was stored', __METHOD__ );
+            return false;
+        }
         $db = eZDB::instance();
-        $name = $db->escapeString( $name );
+        $name = $db->databaseName() === 'mongo' ? $name : $db->escapeString( $name );
         $rawValue = $value;
-        $value = $db->escapeString( $value );
+        $value = $db->databaseName() === 'mongo' ? $value : $db->escapeString( $value );
 
         $isCurrentUser = true;
         if ( $storeUserID === false )
@@ -146,7 +155,7 @@ class eZPreferences
             return false;
 
         $db = eZDB::instance();
-        $name = $db->escapeString( $name );
+        $name = $db->databaseName() === 'mongo' ? $name : $db->escapeString( $name );
         $userID = $user->attribute( 'contentobject_id' );
         if ( $db->databaseName() === 'mongo' )
         {
@@ -212,6 +221,9 @@ class eZPreferences
             }
             foreach ( $values as $item )
             {
+                // a row stored without a name (see setValue()) is no preference
+                if ( !isset( $item['name'] ) || (string)$item['name'] === '' )
+                    continue;
                 if ( $useCache )
                     eZPreferences::storeInSession( $item['name'], $item['value'] );
                 $returnArray[$item['name']] = $item['value'];
@@ -242,6 +254,8 @@ class eZPreferences
     */
     static function storeInSession( $name, $value )
     {
+        if ( $name === null || (string)$name === '' )
+            return;
         $http = eZHTTPTool::instance();
         $preferencesInSession = array();
         if ( $http->hasSessionVariable( eZPreferences::SESSION_NAME ) )
@@ -291,6 +305,25 @@ class eZPreferences
             $db->deleteWhere( 'ezpreferences', [] );
         else
             $db->query( "DELETE FROM ezpreferences" );
+    }
+
+    /*!
+     \static
+     Removes every preference of the user \a $userID. eZUser::removeUser() calls it, so a removed account keeps
+     none of its preferences in the database (GDPR: no personal data kept after the account is gone).
+     \note Transaction unsafe. If you call several transaction unsafe methods you must enclose
+     the calls within a db transaction; thus within db->begin and db->commit.
+    */
+    static function removeByUserID( $userID )
+    {
+        $userID = (int)$userID;
+        if ( $userID <= 0 )
+            return;
+        $db = eZDB::instance();
+        if ( $db->databaseName() === 'mongo' )
+            $db->deleteWhere( 'ezpreferences', [ 'user_id' => $userID ] );
+        else
+            $db->query( "DELETE FROM ezpreferences WHERE user_id = $userID" );
     }
 }
 

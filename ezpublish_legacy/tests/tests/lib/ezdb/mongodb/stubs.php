@@ -10,7 +10,7 @@
  * that replaces the real MongoDB\Client with an in-process stub backed by
  * PHP arrays, giving full control over what aggregate/find/insert/etc return.
  *
- * @copyright Copyright (C) Exponential Open Source Project. All rights reserved.
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @license For full copyright and license information view LICENSE file.
  * @package tests
  * @group mongodb
@@ -20,6 +20,7 @@
 
 if ( !class_exists( 'eZDebug', false ) )
 {
+    #[\PHPUnit\Framework\Attributes\Group('mongodb')]
     class eZDebug
     {
         public static $lastWarning = null;
@@ -165,6 +166,13 @@ if ( !class_exists( 'StubMongoCollection', false ) )
 
             return array_map( fn( $r ) => new StubMongoDocument( $r ), $rows );
         }
+
+        /**
+         * No indexes: the adapter reads a collection's PRIMARY index to find
+         * its auto_increment key, and a stub collection has none, so inserts
+         * are stored exactly as given.
+         */
+        public function listIndexes(): array { return []; }
 
         public function findOne( array $filter = [], array $options = [] ): ?StubMongoDocument
         {
@@ -341,10 +349,11 @@ class expMongoDBTestable extends expMongoDB
         $this->ErrorMessage       = '';
         $this->ErrorNumber        = 0;
         $this->RecordError        = true;
+        $this->DB                 = 'mongo';
     }
 
     /** @override — return our in-process stub client */
-    protected function getClient(): StubMongoClient
+    public function getClient(): StubMongoClient
     {
         return new StubMongoClient( $this->stubCollections );
     }

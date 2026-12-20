@@ -2,6 +2,7 @@
 /**
  * File containing the eZDBGarbageCollector class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -57,7 +58,7 @@ class eZDBGarbageCollector
      \note Transaction unsafe. If you call several transaction unsafe methods you must enclose
      the calls within a db transaction; thus within db->begin and db->commit.
     */
-    function collectBaskets( $maxTime = false, $sleepTime = false, $limit = false )
+    static function collectBaskets( $maxTime = false, $sleepTime = false, $limit = false )
     {
         $db = eZDB::instance();
 
@@ -88,9 +89,11 @@ WHERE ezbasket.session_id = ezsession.session_key (+) AND
         }
         else
         {
-            $sql = "SELECT id, productcollection_id
-FROM ezsession
-     RIGHT JOIN ezbasket
+            // A LEFT JOIN from the baskets: the same rows as the former RIGHT JOIN from the sessions, which SQLite
+            // before 3.39 refuses ("RIGHT and FULL OUTER JOINs are not currently supported")
+            $sql = "SELECT ezbasket.id AS id, ezbasket.productcollection_id AS productcollection_id
+FROM ezbasket
+     LEFT JOIN ezsession
        ON ezbasket.session_id = ezsession.session_key
 WHERE ezsession.session_key IS NULL";
         }
@@ -172,7 +175,7 @@ WHERE ezsession.session_key IS NULL";
      \note Transaction unsafe. If you call several transaction unsafe methods you must enclose
      the calls within a db transaction; thus within db->begin and db->commit.
     */
-    function collectProductCollections( $maxTime = false, $sleepTime = false, $limit = false )
+    static function collectProductCollections( $maxTime = false, $sleepTime = false, $limit = false )
     {
         $db = eZDB::instance();
 
@@ -312,7 +315,7 @@ WHERE ezproductcollection_used.id IS NULL";
      \note Transaction unsafe. If you call several transaction unsafe methods you must enclose
      the calls within a db transaction; thus within db->begin and db->commit.
     */
-    function collectProductCollectionItems( $maxTime = false, $sleepTime = false, $limit = false )
+    static function collectProductCollectionItems( $maxTime = false, $sleepTime = false, $limit = false )
     {
         $db = eZDB::instance();
 
@@ -420,7 +423,7 @@ WHERE ezproductcollection.id IS NULL";
      \note Transaction unsafe. If you call several transaction unsafe methods you must enclose
      the calls within a db transaction; thus within db->begin and db->commit.
     */
-    function collectProductCollectionItemOptions( $maxTime = false, $sleepTime = false, $limit = false )
+    static function collectProductCollectionItemOptions( $maxTime = false, $sleepTime = false, $limit = false )
     {
         $db = eZDB::instance();
 

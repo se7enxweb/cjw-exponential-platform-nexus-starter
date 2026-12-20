@@ -10,22 +10,46 @@ class BackupManager
 {
     private $backupPath;
     private $varExcludeDirs;
+    private $varExcludeNames;
     private $maxBackups;
     private $realInstallPath;
     
     public function __construct() {
         $ini = eZINI::instance( 'git_manager.ini' );
         $this->varExcludeDirs = $ini->variable( 'GitManagerSettings', 'VarExcludeDirs' );
+        $this->varExcludeNames = $ini->hasVariable( 'GitManagerSettings', 'VarExcludeNames' )
+                               ? (array)$ini->variable( 'GitManagerSettings', 'VarExcludeNames' ) : array();
         $this->maxBackups = $ini->variable( 'GitManagerSettings', 'MaxBackups' );
         
         // Resolve real installation path (follow symlinks)
         $this->realInstallPath = $this->resolveInstallPath();
         
         // Set backup path relative to real installation
-        $configuredPath = $ini->variable( 'GitManagerSettings', 'BackupPath' );
-        $this->backupPath = $this->realInstallPath . '/' . $configuredPath;
+        $configuredPath = $ini->hasVariable( 'GitManagerSettings', 'BackupPath' ) ? $ini->variable( 'GitManagerSettings', 'BackupPath' ) : '';
+        $this->backupPath = self::backupPathFor( $this->realInstallPath, $configuredPath );
     }
-    
+
+    /** Where backups go when git_manager.ini names no folder (the extension's own default) */
+    const DEFAULT_BACKUP_PATH = 'var/site/backups/captions';
+
+    /**
+     * The backup folder for $configuredPath below $installPath. An empty
+     * setting, or one that names the installation root itself, falls back to
+     * DEFAULT_BACKUP_PATH: the folder gets a "Require all denied" .htaccess
+     * and an empty index.html, which in the root would shut the whole site
+     * off (that happened when git_manager.ini was not loaded, on an
+     * installation where git_manager is not an active extension).
+     */
+    public static function backupPathFor( $installPath, $configuredPath ) {
+        $relative = trim( str_replace( '\\', '/', (string)$configuredPath ) );
+        $relative = preg_replace( '#^(\./)+#', '', $relative );
+        $relative = trim( $relative, '/' );
+        if( $relative === '' || $relative === '.' ) {
+            $relative = self::DEFAULT_BACKUP_PATH;
+        }
+        return rtrim( $installPath, '/' ) . '/' . $relative;
+    }
+
     /**
      * Resolve the actual installation path, following symlinks if necessary
      * 
@@ -81,8 +105,15 @@ class BackupManager
      * @param string $passphrase Passphrase for encryption (required if $encrypt is true)
      * @return array Result with success status and message
      */
+    /** createFullCaption, with every file it writes readable by its owner only. */
     public function createFullCaption( $description = '', $encrypt = false, $passphrase = '', $agplCompatible = false ) {
-        $timestamp = date('Y-m-d_H-i-s');
+        return $this->withPrivateFiles( function () use ( $description, $encrypt, $passphrase, $agplCompatible ) {
+            return $this->createFullCaptionUnguarded( $description, $encrypt, $passphrase, $agplCompatible );
+        } );
+    }
+
+    private function createFullCaptionUnguarded( $description = '', $encrypt = false, $passphrase = '', $agplCompatible = false ) {
+        $timestamp = $this->catalogue()->nameFor( time() );
         $captionDir = $this->backupPath . '/' . $timestamp;
         
         // Create caption directory
@@ -116,9 +147,12 @@ class BackupManager
         // Cleanup old backups if needed
         $this->cleanupOldBackups();
         
+        $warnings = isset( $varResult['warnings'] ) ? $varResult['warnings'] : array();
         return array(
             'success' => true,
-            'message' => 'Caption created successfully: ' . $timestamp . ($encrypt ? ' (encrypted)' : '') . ($agplCompatible ? ' [AGPL Compatible]' : ''),
+            'message' => 'Caption created successfully: ' . $timestamp . ($encrypt ? ' (encrypted)' : '') . ($agplCompatible ? ' [AGPL Compatible]' : '')
+                . ( $warnings ? ' (' . count( $warnings ) . ' file(s) of var/ left out, listed in var-warnings.txt)' : '' ),
+            'warnings' => $warnings,
             'timestamp' => $timestamp,
             'db_file' => $dbResult['file'],
             'var_file' => $varResult['file'],
@@ -135,7 +169,54 @@ class BackupManager
      * @param string $passphrase Passphrase for encryption
      * @return array Result with success status and file path
      */
+    /** createDatabaseDump, with every file it writes readable by its owner only. */
     public function createDatabaseDump( $outputDir, $encrypt = false, $passphrase = '', $agplCompatible = false ) {
+        return $this->withPrivateFiles( function () use ( $outputDir, $encrypt, $passphrase, $agplCompatible ) {
+            return $this->createDatabaseDumpUnguarded( $outputDir, $encrypt, $passphrase, $agplCompatible );
+        } );
+    }
+
+    /**
+     * The engines a caption can dump: MySQL/MariaDB (mysqldump), PostgreSQL (pg_dump), SQLite (VACUUM INTO, a
+     * consistent copy while the site runs) and MongoDB (mongodump). Oracle has no dump here: make one with expdp
+     * (databaseDumpHint()).
+     *
+     * @return string[]
+     */
+    public static function supportedEngines() {
+        return array( 'mysql', 'postgresql', 'sqlite', 'mongodb' );
+    }
+
+    /**
+     * The engine of the installation's database connection: mysql, postgresql, sqlite, oracle, mongodb, or the
+     * driver's own name.
+     *
+     * @return string
+     */
+    public static function databaseEngine() {
+        $db = eZDB::instance();
+        if( class_exists( 'expKernelTableSchema' ) ) {
+            return expKernelTableSchema::type( $db );
+        }
+        $name = strtolower( (string)$db->databaseName() );
+        $map = array( 'mysqli' => 'mysql', 'mysql' => 'mysql', 'postgresql' => 'postgresql', 'sqlite' => 'sqlite', 'oracle' => 'oracle' );
+        return isset( $map[ $name ] ) ? $map[ $name ] : ( strpos( $name, 'mongo' ) === 0 ? 'mongodb' : $name );
+    }
+
+    /** What an operator runs to dump an engine that has no built-in dump (Oracle). */
+    public static function databaseDumpHint( $engine ) {
+        if( $engine === 'oracle' ) {
+            return 'Oracle: no built-in dump. Export with Data Pump before the upgrade, for example '
+                . 'expdp <user> SCHEMAS=<user> DIRECTORY=DATA_PUMP_DIR DUMPFILE=<site>-%U.dmp LOGFILE=<site>.log';
+        }
+        return 'no built-in dump for ' . $engine;
+    }
+
+    private function createDatabaseDumpUnguarded( $outputDir, $encrypt = false, $passphrase = '', $agplCompatible = false ) {
+        $engine = self::databaseEngine();
+        if( $engine !== 'mysql' ) {
+            return $this->createEngineDump( $engine, $outputDir, $encrypt, $passphrase );
+        }
         $dbSettings = $this->getDatabaseSettings();
         
         if( empty($dbSettings['database']) ) {
@@ -162,38 +243,29 @@ class BackupManager
             $this->writeLicenseFiles( $outputDir );
         }
         
-        // Dump schema only
+        // The connection in an option file (not on the command line).
+        $optionFile = $this->mysqlOptionFile( $dbSettings );
+        if( $optionFile === false ) {
+            return array(
+                'success' => false,
+                'message' => 'Could not write the mysqldump option file'
+            );
+        }
+
+        // Dump schema only, data only, and complete (schema + data)
         $schemaFile = $sqlDir . '/schema.sql';
-        $schemaCmd = str_replace(
-            array('{host}', '{port}', '{user}', '{password}', '{database}', '{output_file}'),
-            array($dbSettings['host'], $dbSettings['port'], $dbSettings['user'], $dbSettings['password'], $dbSettings['database'], $schemaFile),
-            $dumpCommand
-        );
-        $schemaCmd .= ' --no-data > ' . escapeshellarg($schemaFile) . ' 2>&1';
-        
-        // Dump data only
         $dataFile = $sqlDir . '/data.sql';
-        $dataCmd = str_replace(
-            array('{host}', '{port}', '{user}', '{password}', '{database}', '{output_file}'),
-            array($dbSettings['host'], $dbSettings['port'], $dbSettings['user'], $dbSettings['password'], $dbSettings['database'], $dataFile),
-            $dumpCommand
-        );
-        $dataCmd .= ' --no-create-info > ' . escapeshellarg($dataFile) . ' 2>&1';
-        
-        // Dump complete (schema + data)
         $completeFile = $sqlDir . '/complete.sql';
-        $completeCmd = str_replace(
-            array('{host}', '{port}', '{user}', '{password}', '{database}', '{output_file}'),
-            array($dbSettings['host'], $dbSettings['port'], $dbSettings['user'], $dbSettings['password'], $dbSettings['database'], $completeFile),
-            $dumpCommand
-        );
-        $completeCmd .= ' > ' . escapeshellarg($completeFile) . ' 2>&1';
-        
+        $schemaCmd = $this->mysqldumpCommand( $dumpCommand, $optionFile, $dbSettings, $schemaFile ) . ' --no-data > ' . escapeshellarg($schemaFile) . ' 2>&1';
+        $dataCmd = $this->mysqldumpCommand( $dumpCommand, $optionFile, $dbSettings, $dataFile ) . ' --no-create-info > ' . escapeshellarg($dataFile) . ' 2>&1';
+        $completeCmd = $this->mysqldumpCommand( $dumpCommand, $optionFile, $dbSettings, $completeFile ) . ' > ' . escapeshellarg($completeFile) . ' 2>&1';
+
         // Execute dumps
         exec( $schemaCmd, $schemaOutput, $schemaReturn );
         exec( $dataCmd, $dataOutput, $dataReturn );
         exec( $completeCmd, $completeOutput, $completeReturn );
-        
+        unlink( $optionFile );
+
         if( $schemaReturn !== 0 || $dataReturn !== 0 || $completeReturn !== 0 ) {
             return array(
                 'success' => false,
@@ -217,7 +289,8 @@ class BackupManager
         
         // Remove uncompressed SQL files
         exec( 'rm -rf ' . escapeshellarg($sqlDir) );
-        
+        $this->writeDumpDescription( $outputDir, 'mysql', basename( $tarFile ), 'sql/complete.sql', $encrypt && !empty( $passphrase ) );
+
         // Create AGPL-compatible sanitized dump if requested
         if( $agplCompatible ) {
             // Re-extract complete.sql, sanitize it, repackage as agpl_sql_*.tar.gz
@@ -278,6 +351,156 @@ class BackupManager
     }
     
     /**
+     * The database dump of an engine other than MySQL, packed like the MySQL one (sql_<caption>.tar.gz with sql/ and
+     * licenses/) and described in dump.json:
+     *
+     *   sqlite      sql/database.sqlite  VACUUM INTO, a consistent copy while the site runs; the file copied as fallback
+     *   postgresql  sql/complete.sql     pg_dump --clean --if-exists --no-owner (the password in the environment)
+     *   mongodb     sql/mongodb/         mongodump (the address with its password in a file only the owner reads)
+     *   oracle      none                 the export hint (databaseDumpHint()); the caption fails
+     *
+     * @return array success, message | file, size, encrypted
+     */
+    private function createEngineDump( $engine, $outputDir, $encrypt, $passphrase ) {
+        if( !in_array( $engine, self::supportedEngines(), true ) ) {
+            return array( 'success' => false, 'message' => self::databaseDumpHint( $engine ) );
+        }
+        $sqlDir = $outputDir . '/sql';
+        if( !$this->createDirectory( $sqlDir ) ) {
+            return array( 'success' => false, 'message' => 'Failed to create SQL directory' );
+        }
+        if( !is_dir( $outputDir . '/licenses' ) ) {
+            $this->writeLicenseFiles( $outputDir );
+        }
+        $db = eZDB::instance();
+        $errors = '';
+        switch( $engine ) {
+            case 'sqlite':
+                $inner = 'sql/database.sqlite';
+                $file = $outputDir . '/' . $inner;
+                $ok = false;
+                try {
+                    $db->query( "VACUUM INTO '" . str_replace( "'", "''", $file ) . "'" );
+                    $ok = is_file( $file ) && filesize( $file ) > 0;
+                } catch( Exception $e ) {
+                    $errors = $e->getMessage();
+                }
+                if( !$ok ) {
+                    $source = class_exists( 'eZSQLite3DB' ) ? eZSQLite3DB::filePath( (string)$db->DB ) : (string)$db->DB;
+                    if( $source !== '' && $source[0] !== '/' ) {
+                        $source = $this->realInstallPath . '/' . $source;
+                    }
+                    $ok = is_file( $source ) && copy( $source, $file );
+                }
+                break;
+            case 'postgresql':
+                $inner = 'sql/complete.sql';
+                $file = $outputDir . '/' . $inner;
+                // a pg_dump of at least the server's major version (an older one refuses: "server version mismatch");
+                // the kernel's choice (Exponential 6.0.15) when it has one, else the one on PATH
+                $pgDump = class_exists( 'expUpgradeBackup' ) && method_exists( 'expUpgradeBackup', 'postgresqlTool' )
+                    ? expUpgradeBackup::postgresqlTool( 'pg_dump', $db ) : 'pg_dump';
+                $cmd = escapeshellarg( $pgDump ) . ' --no-owner --clean --if-exists -h ' . escapeshellarg( $db->Server ?: 'localhost' )
+                    . ( $db->Port ? ' -p ' . (int)$db->Port : '' ) . ' -U ' . escapeshellarg( (string)$db->User )
+                    . ' -f ' . escapeshellarg( $file ) . ' ' . escapeshellarg( (string)$db->DB );
+                $ok = $this->runWithEnvironment( $cmd, array( 'PGPASSWORD' => (string)$db->Password ), $errors ) === 0 && is_file( $file );
+                break;
+            case 'mongodb':
+                $inner = 'sql/mongodb';
+                $file = $outputDir . '/' . $inner;
+                $uri = 'mongodb://' . ( (string)$db->User !== '' ? rawurlencode( (string)$db->User ) . ':' . rawurlencode( (string)$db->Password ) . '@' : '' )
+                    . ( $db->Server ?: 'localhost' ) . ( $db->Port ? ':' . (int)$db->Port : '' ) . '/' . rawurlencode( (string)$db->DB );
+                $config = $outputDir . '/.mongodump.yaml';
+                file_put_contents( $config, '' );
+                chmod( $config, self::fileMode( 0600 ) );
+                file_put_contents( $config, 'uri: "' . str_replace( '"', '\\"', $uri ) . "\"\n" );
+                $ok = $this->runWithEnvironment( 'mongodump --config=' . escapeshellarg( $config ) . ' --out=' . escapeshellarg( $file ), array(), $errors ) === 0 && is_dir( $file );
+                unlink( $config );
+                break;
+        }
+        if( !$ok ) {
+            return array( 'success' => false, 'message' => 'Database dump failed (' . $engine . '): ' . trim( $errors ) );
+        }
+        $timestamp = basename( $outputDir );
+        $tarFile = $outputDir . '/sql_' . $timestamp . '.tar.gz';
+        $tarPaths = 'sql/' . ( is_dir( $outputDir . '/licenses' ) ? ' licenses/' : '' );
+        exec( 'cd ' . escapeshellarg( $outputDir ) . ' && tar -czf ' . escapeshellarg( basename( $tarFile ) ) . ' ' . $tarPaths . ' 2>&1', $tarOutput, $tarReturn );
+        if( $tarReturn !== 0 ) {
+            return array( 'success' => false, 'message' => 'Failed to create SQL tarball: ' . implode( "\n", $tarOutput ) );
+        }
+        exec( 'rm -rf ' . escapeshellarg( $sqlDir ) );
+        $encrypted = false;
+        if( $encrypt && !empty( $passphrase ) ) {
+            $gpg = new GPGEncryption();
+            $deleteOriginal = eZINI::instance( 'git_manager.ini' )->variable( 'GitManagerSettings', 'DeleteUnencryptedAfterEncryption' ) === 'enabled';
+            $enc = $gpg->encryptFile( $tarFile, $passphrase, $deleteOriginal );
+            if( !$enc['success'] ) {
+                return $enc;
+            }
+            $this->writeDumpDescription( $outputDir, $engine, basename( $enc['file'] ), $inner, true );
+            return array( 'success' => true, 'file' => basename( $enc['file'] ), 'size' => $enc['size'], 'encrypted' => true );
+        }
+        $this->writeDumpDescription( $outputDir, $engine, basename( $tarFile ), $inner, $encrypted );
+        return array( 'success' => true, 'file' => basename( $tarFile ), 'size' => filesize( $tarFile ), 'encrypted' => false );
+    }
+
+    /**
+     * dump.json in the caption: which engine, which archive, and the dump inside it, so a restore (exp:upgrade:rollback)
+     * finds it without guessing.
+     */
+    private function writeDumpDescription( $outputDir, $engine, $archive, $inner, $encrypted ) {
+        file_put_contents( $outputDir . '/dump.json', json_encode( array(
+            'format' => 'git_manager-dump/1', 'engine' => $engine, 'archive' => $archive, 'file' => $inner,
+            'encrypted' => (bool)$encrypted, 'created' => date( 'c' ),
+        ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );
+    }
+
+    /**
+     * Runs a command with extra environment variables (a password), never on a command line other accounts can read.
+     *
+     * Both pipes are read together: mongodump writes a progress line per collection to its error output, and with
+     * the error output read only after the standard output had ended, a database of some hundred collections
+     * filled the pipe, mongodump waited for it to be read and the backup (and the migration run that asked for
+     * it) never finished.
+     *
+     * @return int the exit code
+     */
+    private function runWithEnvironment( $cmd, array $env, &$errors ) {
+        $process = proc_open( $cmd, array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes, null, $env + getenv() );
+        if( !is_resource( $process ) ) {
+            $errors = 'cannot start ' . strtok( $cmd, ' ' );
+            return 127;
+        }
+        $errors = '';
+        $open = array( 1 => $pipes[1], 2 => $pipes[2] );
+        foreach( $open as $pipe ) {
+            stream_set_blocking( $pipe, false );
+        }
+        while( $open ) {
+            $read = array_values( $open );
+            $write = $except = null;
+            if( @stream_select( $read, $write, $except, 5 ) === false ) {
+                break;
+            }
+            foreach( $open as $n => $pipe ) {
+                $chunk = fread( $pipe, 65536 );
+                // the end of the error output is what names a failure; a megabyte of it is plenty
+                if( $n === 2 && $chunk !== false && $chunk !== '' ) {
+                    $errors = substr( $errors . $chunk, -1048576 );
+                }
+                if( feof( $pipe ) ) {
+                    fclose( $pipe );
+                    unset( $open[$n] );
+                }
+            }
+        }
+        foreach( $open as $pipe ) {
+            fclose( $pipe );
+        }
+        return proc_close( $process );
+    }
+
+    /**
      * Create var directory backup (excluding cache, log, backups)
      * 
      * @param string $outputDir Directory to store backup file
@@ -285,7 +508,14 @@ class BackupManager
      * @param string $passphrase Passphrase for encryption
      * @return array Result with success status and file path
      */
+    /** createVarBackup, with every file it writes readable by its owner only. */
     public function createVarBackup( $outputDir, $encrypt = false, $passphrase = '' ) {
+        return $this->withPrivateFiles( function () use ( $outputDir, $encrypt, $passphrase ) {
+            return $this->createVarBackupUnguarded( $outputDir, $encrypt, $passphrase );
+        } );
+    }
+
+    private function createVarBackupUnguarded( $outputDir, $encrypt = false, $passphrase = '' ) {
         // Ensure output directory exists
         if( !$this->createDirectory( $outputDir ) ) {
             return array(
@@ -300,23 +530,31 @@ class BackupManager
         
         // Build exclude options
         $excludes = '';
-        foreach( $this->varExcludeDirs as $excludeDir ) {
-            $excludes .= ' --exclude=' . escapeshellarg('var/' . $excludeDir);
+        foreach( self::varExcludePatterns( (array)$this->varExcludeDirs, (array)$this->varExcludeNames ) as $pattern ) {
+            $excludes .= ' --exclude=' . escapeshellarg($pattern);
         }
         
-        // Create tarball from real installation path, include licenses/ from caption dir if present
-        $tarCmd = 'cd ' . escapeshellarg($this->realInstallPath) . ' && tar -czf ' . escapeshellarg($tarFile) . $excludes . ' var/';
+        // Create tarball from real installation path, include licenses/ from caption dir if present. A file the site
+        // user cannot read (one root left in var/) or one that changed while it was read is no reason to stop the
+        // safety copy: --ignore-failed-read goes on past it, and the files are listed as warnings of the caption.
+        // A real failure (a full disk, a folder that cannot be written) still fails it.
+        $tarCmd = 'cd ' . escapeshellarg($this->realInstallPath) . ' && tar --ignore-failed-read -czf ' . escapeshellarg($tarFile) . $excludes . ' var/';
         if( is_dir($outputDir . '/licenses') ) {
             $tarCmd .= ' -C ' . escapeshellarg($outputDir) . ' licenses/';
         }
         $tarCmd .= ' 2>&1';
         exec( $tarCmd, $tarOutput, $tarReturn );
-        
-        if( $tarReturn !== 0 ) {
+
+        $tarVerdict = self::tarVerdict( $tarReturn, $tarOutput );
+        if( !$tarVerdict['ok'] ) {
             return array(
                 'success' => false,
                 'message' => 'Failed to create var backup: ' . implode("\n", $tarOutput)
             );
+        }
+        $warnings = $tarVerdict['warnings'];
+        if( $warnings ) {
+            file_put_contents( $outputDir . '/var-warnings.txt', "Files of var/ left out of this caption (not readable, or changed while read):\n" . implode( "\n", $warnings ) . "\n" );
         }
         
         if( !file_exists($tarFile) ) {
@@ -341,100 +579,214 @@ class BackupManager
                 'success' => true,
                 'file' => basename($encResult['file']),
                 'size' => $encResult['size'],
-                'encrypted' => true
+                'encrypted' => true,
+                'warnings' => $warnings
             );
         }
-        
+
         return array(
             'success' => true,
             'file' => basename($tarFile),
             'size' => filesize($tarFile),
-            'encrypted' => false
+            'encrypted' => false,
+            'warnings' => $warnings
         );
     }
-    
+
     /**
-     * List all existing captions/backups
-     * 
-     * @return array List of captions with details
+     * The tar exclude patterns of the var/ archive: each folder of VarExcludeDirs below var/, and each folder name of
+     * VarExcludeNames directly below var/ and at any depth below it (a cache, log or tmp folder wherever it is).
+     *
+     * @param string[] $dirs folders relative to var/
+     * @param string[] $names folder names
+     * @return string[]
      */
-    public function listCaptions() {
-        if( !is_dir($this->backupPath) ) {
-            return array();
+    public static function varExcludePatterns( array $dirs, array $names )
+    {
+        $patterns = array();
+        foreach ( $dirs as $dir ) {
+            $dir = trim( (string)$dir, '/' );
+            if ( $dir !== '' )
+                $patterns[] = 'var/' . $dir;
         }
-        
-        $captions = array();
-        $dirs = scandir( $this->backupPath, SCANDIR_SORT_DESCENDING );
-        
-        foreach( $dirs as $dir ) {
-            if( $dir === '.' || $dir === '..' ) {
+        foreach ( $names as $name ) {
+            $name = trim( (string)$name, '/' );
+            if ( $name === '' || strpos( $name, '/' ) !== false )
+                continue;
+            $patterns[] = 'var/' . $name;
+            $patterns[] = 'var/*/' . $name;
+        }
+        return array_values( array_unique( $patterns ) );
+    }
+
+    /**
+     * Whether a "tar --ignore-failed-read" of var/ made a usable archive, and the files it left out. GNU tar answers 0
+     * (done), 1 (some file changed while it was read) or 2 (fatal; with --ignore-failed-read an unreadable file no
+     * longer is). Lines about a file that could not be opened, read or stat'ed, or that changed, are warnings; with 2,
+     * or any other line, the archive failed (a full disk: "Cannot write: No space left on device").
+     *
+     * @param int $code tar's exit code
+     * @param string[] $output tar's output lines
+     * @return array( 'ok' => bool, 'warnings' => string[] )
+     */
+    public static function tarVerdict( $code, array $output ) {
+        $warnings = array();
+        $other = array();
+        foreach( $output as $line ) {
+            $line = trim( (string)$line );
+            if( $line === '' ) {
                 continue;
             }
-            
-            $captionPath = $this->backupPath . '/' . $dir;
-            if( !is_dir($captionPath) ) {
+            if( preg_match( '/: (Cannot open|Cannot stat|Cannot read|Cannot readlink|Cannot savedir): (Permission denied|Operation not permitted)/', $line )
+                || preg_match( '/: file changed as we read it$/', $line )
+                || preg_match( '/: File removed before we read it$/', $line ) ) {
+                $warnings[] = preg_replace( '/^tar: /', '', $line );
                 continue;
             }
-            
-            $caption = array(
-                'timestamp' => $dir,
-                'date' => $this->formatTimestamp($dir),
-                'description' => '',
-                'files' => array(),
-                'total_size' => 0,
-                'time_ago' => $this->calculateTimeAgo($dir),
-                'agpl_compatible' => file_exists($captionPath . '/agpl_compatible.txt')
-            );
-            
-            // Read description if exists
-            $descFile = $captionPath . '/description.txt';
-            if( file_exists($descFile) ) {
-                $caption['description'] = file_get_contents($descFile);
+            if( preg_match( '/^tar: Exiting with failure status due to previous errors$/', $line )
+                || preg_match( '/^tar: Removing leading/', $line ) ) {
+                continue;
             }
-            
-            // List files in caption
-            $files = scandir($captionPath);
-            foreach( $files as $file ) {
-                if( $file === '.' || $file === '..' || $file === 'description.txt' ) {
-                    continue;
-                }
-                
-                $filePath = $captionPath . '/' . $file;
-                if( is_file($filePath) ) {
-                    $isEncrypted = substr($file, -4) === '.gpg';
-                    $baseFile = $isEncrypted ? substr($file, 0, -4) : $file;
-                    
-                    // Determine file type
-                    $type = 'var';
-                    if( strpos($baseFile, 'sql_agpl_') === 0 ) {
-                        $type = 'agpl';
-                    } elseif( strpos($baseFile, 'sql_') === 0 ) {
-                        $type = 'database';
-                    } elseif( strpos($baseFile, 'var_') === 0 ) {
-                        $type = 'var';
-                    } elseif( strpos($baseFile, 'site_') === 0 ) {
-                        $type = 'site';
-                    }
-                    
-                    $fileInfo = array(
-                        'name' => $file,
-                        'size' => filesize($filePath),
-                        'size_formatted' => $this->formatBytes(filesize($filePath)),
-                        'type' => $type,
-                        'encrypted' => $isEncrypted
-                    );
-                    $caption['files'][] = $fileInfo;
-                    $caption['total_size'] += $fileInfo['size'];
-                }
-            }
-            
-            $caption['total_size_formatted'] = $this->formatBytes($caption['total_size']);
-            $captions[] = $caption;
+            $other[] = $line;
         }
-        
+        $ok = ( (int)$code === 0 || (int)$code === 1 ) && !$other;
+        return array( 'ok' => $ok, 'warnings' => $warnings );
+    }
+
+    /**
+     * The archive of the site's own files (extension/, settings/, config.php)
+     * in the caption $name, encrypted when asked. Part of a full site backup.
+     *
+     * @return array( 'success' => bool, 'message' => string, 'file' => string )
+     */
+    public function createSiteArchive( $name, $encrypt = false, $passphrase = '' ) {
+        return $this->withPrivateFiles( function () use ( $name, $encrypt, $passphrase ) {
+            $captionDir = $this->catalogue()->captionPath( $name );
+            if( $captionDir === null || !is_dir( $captionDir ) ) {
+                return array( 'success' => false, 'message' => 'Caption not found: ' . $name );
+            }
+            $siteFile = $captionDir . '/site_' . $name . '.tar.gz';
+            $excludes = '--exclude=\'./var/*\' --exclude=\'./.git\' --exclude=\'./vendor/composer\' --exclude=\'./autoload/*\'';
+            $paths = array();
+            foreach( array( './extension', './settings', './config.php', './config.php-RECOMMENDED' ) as $path ) {
+                if( file_exists( $this->realInstallPath . '/' . $path ) ) {
+                    $paths[] = $path;
+                }
+            }
+            $cmd = 'cd ' . escapeshellarg( $this->realInstallPath ) . ' && tar -czf ' . escapeshellarg( $siteFile ) . ' ' . $excludes . ' ' . implode( ' ', $paths ) . ' 2>&1';
+            exec( $cmd, $output, $return );
+            if( $return !== 0 || !file_exists( $siteFile ) ) {
+                return array( 'success' => false, 'message' => 'Failed to create site archive: ' . implode( "\n", $output ) );
+            }
+            if( $encrypt && $passphrase !== '' ) {
+                $gpg = new GPGEncryption();
+                $deleteOriginal = eZINI::instance( 'git_manager.ini' )->variable( 'GitManagerSettings', 'DeleteUnencryptedAfterEncryption' ) === 'enabled';
+                $enc = $gpg->encryptFile( $siteFile, $passphrase, $deleteOriginal );
+                if( !$enc['success'] ) {
+                    return array( 'success' => false, 'message' => 'Site backup created but encryption failed: ' . $enc['message'] );
+                }
+                return array( 'success' => true, 'message' => '', 'file' => basename( $enc['file'] ) );
+            }
+            return array( 'success' => true, 'message' => '', 'file' => basename( $siteFile ) );
+        } );
+    }
+
+    /**
+     * Whether this request is served by a persistent PHP server (Exponential
+     * Velocity), which keeps a response in memory until the script ends.
+     */
+    public static function isPersistentServer() {
+        return defined( 'QBIX_WEBSERVER' ) || isset( $_SERVER['QBIX_WORKER'] ) || isset( $_SERVER['VELOCITY'] )
+            || class_exists( 'Q_WebServer', false );
+    }
+
+    /** PersistentServerDownloadLimitMB of git_manager.ini in bytes; 0 = no limit. */
+    public static function downloadLimitBytes() {
+        $ini = eZINI::instance( 'git_manager.ini' );
+        if( !$ini->hasVariable( 'GitManagerSettings', 'PersistentServerDownloadLimitMB' ) ) {
+            return 128 * 1048576;
+        }
+        $mb = trim( (string)$ini->variable( 'GitManagerSettings', 'PersistentServerDownloadLimitMB' ) );
+        return is_numeric( $mb ) && (float)$mb > 0 ? (int)round( (float)$mb * 1048576 ) : 0;
+    }
+
+    /** The backup folder, absolute. */
+    public function backupPath() {
+        return $this->backupPath;
+    }
+
+    /** The backups on disk (GitManagerBackupCatalogue), in the installation's time zone. */
+    public function catalogue() {
+        return new GitManagerBackupCatalogue( $this->backupPath );
+    }
+
+    /** How fresh the backups must be, from [BackupFreshnessSettings] of git_manager.ini. */
+    public function freshness() {
+        return GitManagerBackupFreshness::fromIni( eZINI::instance( 'git_manager.ini' ) );
+    }
+
+    /**
+     * The folder of a new caption made now, created (owner only). Returns
+     * array( name, path ) or false when it could not be created.
+     */
+    public function newCaptionDir() {
+        $name = $this->catalogue()->nameFor( time() );
+        $path = $this->backupPath . '/' . $name;
+        if( !$this->withPrivateFiles( function () use ( $path ) { return $this->createDirectory( $path ); } ) ) {
+            return false;
+        }
+        return array( $name, $path );
+    }
+
+    /**
+     * Every caption, newest first, with the keys the page and the scripts
+     * have used since 1.0: timestamp, date, description, files (name, size,
+     * size_formatted, type, encrypted), total_size, total_size_formatted,
+     * time_ago (value, unit, display, color) and agpl_compatible. Since 2.0.15
+     * also created, created_source, readable, valid_name and per file archive
+     * (whether it can be downloaded). See GitManagerBackupCatalogue::captions().
+     *
+     * @param int|null $now the moment the ages are taken at; default now
+     * @return array
+     */
+    public function listCaptions( $now = null ) {
+        $now = $now === null ? time() : (int)$now;
+        $catalogue = $this->catalogue();
+        $freshness = $this->freshness();
+        $captions = $catalogue->captions();
+        foreach( $captions as &$caption ) {
+            $caption['date'] = self::formatCreated( $caption['created'], $catalogue->timeZone(), $caption['timestamp'] );
+            $caption['time_ago'] = $freshness->timeAgo( $caption['created'], $now );
+            foreach( $caption['files'] as &$file ) {
+                $file['size_formatted'] = $file['size'] === null ? '?' : self::formatBytes( $file['size'] );
+            }
+            unset( $file );
+            $caption['total_size_formatted'] = self::formatBytes( $caption['total_size'] );
+        }
+        unset( $caption );
         return $captions;
     }
-    
+
+    /** A moment as the list shows it, in the installation's time zone. */
+    public static function formatCreated( $created, DateTimeZone $timeZone, $fallback = '' ) {
+        if( $created === null ) {
+            return (string)$fallback;
+        }
+        $dt = new DateTime( '@' . (int)$created );
+        $dt->setTimezone( $timeZone );
+        return $dt->format( 'F j, Y g:i:s A T' );
+    }
+
+    /** A size in bytes as text: 1.5 KB, 7.32 GB. */
+    public static function formatBytes( $bytes ) {
+        $units = array( 'B', 'KB', 'MB', 'GB', 'TB' );
+        $bytes = max( (float)$bytes, 0 );
+        $pow = (int)floor( ( $bytes ? log( $bytes ) : 0 ) / log( 1024 ) );
+        $pow = min( $pow, count( $units ) - 1 );
+        $bytes /= pow( 1024, $pow );
+        return round( $bytes, 2 ) . ' ' . $units[$pow];
+    }
+
     /**
      * Delete a caption and all its files
      * 
@@ -443,7 +795,7 @@ class BackupManager
      */
     public function deleteCaption( $timestamp ) {
         // Validate timestamp format to prevent directory traversal
-        if( !preg_match('/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/', $timestamp) ) {
+        if( !GitManagerBackupCatalogue::isValidName( $timestamp ) ) {
             return array(
                 'success' => false,
                 'message' => 'Invalid timestamp format'
@@ -452,7 +804,7 @@ class BackupManager
         
         $captionPath = $this->backupPath . '/' . $timestamp;
         
-        if( !is_dir($captionPath) ) {
+        if( !is_dir($captionPath) || is_link($captionPath) ) {
             return array(
                 'success' => false,
                 'message' => 'Caption not found: ' . $timestamp
@@ -550,123 +902,106 @@ class BackupManager
             return true;
         }
         
-        return mkdir($dir, 0775, true);
+        return mkdir($dir, self::dirMode( 0700 ), true);
     }
-    
+
     /**
-     * Format timestamp for display
-     * 
-     * @param string $timestamp Timestamp string (Y-m-d_H-i-s)
-     * @return string Formatted date
+     * Runs $work with umask 077, so every file and directory it and the
+     * commands it starts create (dumps, archives, encrypted copies) is its
+     * owner's only. Backups hold the database and the settings with their
+     * passwords; world-readable, any account on a shared server could read
+     * them. The umask is put back afterwards: several servers (PHP-FPM,
+     * Velocity) share this installation's cache and run as different users.
      */
-    private function formatTimestamp( $timestamp ) {
-        $dt = DateTime::createFromFormat('Y-m-d_H-i-s', $timestamp);
-        if( $dt ) {
-            return $dt->format('F j, Y g:i:s A');
+    private function withPrivateFiles( $work ) {
+        $old = umask( self::creationUmask( 0077 ) );
+        try {
+            $this->protectBackupRoot();
+            return $work();
+        } finally {
+            umask( $old );
         }
-        return $timestamp;
     }
-    
+
     /**
-     * Format bytes to human readable size
-     * 
-     * @param int $bytes Bytes
-     * @return string Formatted size
+     * The backup folder refuses web requests itself (Apache .htaccess), in
+     * case the web server's rules ever let a request through to var/.
      */
-    private function formatBytes( $bytes ) {
-        $units = array('B', 'KB', 'MB', 'GB', 'TB');
-        $bytes = max($bytes, 0);
-        $pow = floor(($bytes ? log($bytes) : 0) / log(1024));
-        $pow = min($pow, count($units) - 1);
-        $bytes /= pow(1024, $pow);
-        return round($bytes, 2) . ' ' . $units[$pow];
+    public function protectBackupRoot() {
+        if( !is_dir( $this->backupPath ) && !mkdir( $this->backupPath, self::dirMode( 0700 ), true ) ) {
+            return false;
+        }
+        $htaccess = $this->backupPath . '/.htaccess';
+        if( !is_file( $htaccess ) ) {
+            file_put_contents( $htaccess, "# git_manager backups: never served.\nRequire all denied\n" );
+        }
+        if( !is_file( $this->backupPath . '/index.html' ) ) {
+            file_put_contents( $this->backupPath . '/index.html', '' );
+        }
+        return true;
     }
-    
+
     /**
-     * Calculate time ago from timestamp
-     * 
-     * @param string $timestamp Timestamp string (Y-m-d_H-i-s)
-     * @return array Time ago details with value, unit, and color
+     * The client settings for mysqldump in an option file only its owner can
+     * read, so the password is never on a command line (where every account
+     * on the server can see it in the process list). Returns the file path;
+     * the caller removes it.
      */
-    private function calculateTimeAgo( $timestamp ) {
-        $dt = DateTime::createFromFormat('Y-m-d_H-i-s', $timestamp);
-        if( !$dt ) {
-            return array(
-                'value' => 0,
-                'unit' => 'unknown',
-                'display' => 'unknown age',
-                'color' => '#999'
-            );
+    private function mysqlOptionFile( array $db ) {
+        $file = tempnam( sys_get_temp_dir(), 'gm-my-' );
+        if( $file === false ) {
+            return false;
         }
-        
-        $now = new DateTime();
-        $diff = $now->getTimestamp() - $dt->getTimestamp();
-        
-        // Calculate appropriate unit
-        $seconds = abs($diff);
-        $minutes = floor($seconds / 60);
-        $hours = floor($seconds / 3600);
-        $days = floor($seconds / 86400);
-        $months = floor($days / 30);
-        $years = floor($days / 365);
-        
-        // Determine color based on age (green for fresh, yellow/orange for older)
-        $color = '#27ae60'; // Green - fresh
-        if( $days > 7 ) $color = '#f39c12'; // Orange - week old
-        if( $days > 30 ) $color = '#e67e22'; // Dark orange - month old
-        if( $days > 90 ) $color = '#e74c3c'; // Red - 3+ months old
-        
-        // Format display
-        if( $years > 1 ) {
-            return array(
-                'value' => $years,
-                'unit' => 'years',
-                'display' => ">{$years} years old",
-                'color' => '#c0392b' // Dark red
-            );
-        } elseif( $years === 1 ) {
-            return array(
-                'value' => 1,
-                'unit' => 'year',
-                'display' => '1 year old',
-                'color' => '#c0392b'
-            );
-        } elseif( $months > 0 ) {
-            return array(
-                'value' => $months,
-                'unit' => $months === 1 ? 'month' : 'months',
-                'display' => "{$months} " . ($months === 1 ? 'month' : 'months') . ' old',
-                'color' => $color
-            );
-        } elseif( $days > 0 ) {
-            return array(
-                'value' => $days,
-                'unit' => $days === 1 ? 'day' : 'days',
-                'display' => "{$days} " . ($days === 1 ? 'day' : 'days') . ' old',
-                'color' => $color
-            );
-        } elseif( $hours > 0 ) {
-            return array(
-                'value' => $hours,
-                'unit' => $hours === 1 ? 'hour' : 'hours',
-                'display' => "{$hours} " . ($hours === 1 ? 'hour' : 'hours') . ' old',
-                'color' => $color
-            );
-        } elseif( $minutes > 0 ) {
-            return array(
-                'value' => $minutes,
-                'unit' => $minutes === 1 ? 'minute' : 'minutes',
-                'display' => "{$minutes} " . ($minutes === 1 ? 'minute' : 'minutes') . ' old',
-                'color' => $color
-            );
-        } else {
-            return array(
-                'value' => $seconds,
-                'unit' => $seconds === 1 ? 'second' : 'seconds',
-                'display' => "{$seconds} " . ($seconds === 1 ? 'second' : 'seconds') . ' old',
-                'color' => $color
-            );
+        chmod( $file, self::fileMode( 0600 ) );
+        $quote = function ( $value ) {
+            return '"' . str_replace( array( '\\', '"' ), array( '\\\\', '\\"' ), (string)$value ) . '"';
+        };
+        $lines = array( '[client]' );
+        foreach( array( 'host', 'port', 'user', 'password' ) as $key ) {
+            if( isset( $db[ $key ] ) && (string)$db[ $key ] !== '' ) {
+                $lines[] = $key . '=' . $quote( $db[ $key ] );
+            }
         }
+        file_put_contents( $file, implode( "\n", $lines ) . "\n" );
+        return $file;
+    }
+
+    /**
+     * The MySQLDumpCommand of git_manager.ini as a shell command: the option
+     * file first (mysqldump reads it only as its first argument), the
+     * connection placeholders dropped (the option file has them), the database
+     * and output file quoted.
+     */
+    private function mysqldumpCommand( $template, $optionFile, array $db, $outputFile ) {
+        $template = preg_replace( '/\s*(--host=\{host\}|--port=\{port\}|--user=\{user\}|--password=\{password\}|-p\{password\}|-h\s*\{host\}|-P\s*\{port\}|-u\s*\{user\})/', '', $template );
+        $parts = preg_split( '/\s+/', trim( $template ), 2 );
+        $command = $parts[0] . ' --defaults-extra-file=' . escapeshellarg( $optionFile ) . ( isset( $parts[1] ) ? ' ' . $parts[1] : '' );
+        return str_replace( array( '{database}', '{output_file}' ),
+                            array( escapeshellarg( (string)$db['database'] ), escapeshellarg( $outputFile ) ), $command );
+    }
+
+    /**
+     * The mode $mode within the limit EZP_FILE_MODE_MAX of the kernel (eZFile::fileMode()); on a kernel without
+     * that helper $mode as it is.
+     */
+    private static function fileMode( $mode ) {
+        return method_exists( 'eZFile', 'fileMode' ) ? eZFile::fileMode( $mode ) : (int)$mode;
+    }
+
+    /**
+     * The mode $mode within the limit EZP_DIR_MODE_MAX of the kernel (eZDir::dirMode()); on a kernel without that
+     * helper $mode as it is.
+     */
+    private static function dirMode( $mode ) {
+        return method_exists( 'eZDir', 'dirMode' ) ? eZDir::dirMode( $mode ) : (int)$mode;
+    }
+
+    /**
+     * The umask $umask, narrowed further by the limits EZP_FILE_MODE_MAX / EZP_DIR_MODE_MAX of the kernel
+     * (eZFile::creationUmask()); on a kernel without that helper $umask as it is.
+     */
+    private static function creationUmask( $umask ) {
+        return method_exists( 'eZFile', 'creationUmask' ) ? eZFile::creationUmask( $umask ) : (int)$umask & 0777;
     }
 }
 

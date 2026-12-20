@@ -12,7 +12,7 @@ final class GeneratedConfig
 	public const EXTENSIONS = array (
   'composer/pcre' => 
   array (
-    'install_path' => '/var/www/vhosts/alpha.se7enx.com/doc/repos/cjw-exponential-platform-nexus-starter--composer211/vendor/composer/pcre',
+    'install_path' => '/root/cjw-adv/cjw-exponential-platform-nexus-starter/vendor/composer/pcre',
     'relative_install_path' => '../../../composer/pcre',
     'extra' => 
     array (
@@ -26,7 +26,7 @@ final class GeneratedConfig
   ),
   'phpstan/phpstan-doctrine' => 
   array (
-    'install_path' => '/var/www/vhosts/alpha.se7enx.com/doc/repos/cjw-exponential-platform-nexus-starter--composer211/vendor/phpstan/phpstan-doctrine',
+    'install_path' => '/root/cjw-adv/cjw-exponential-platform-nexus-starter/vendor/phpstan/phpstan-doctrine',
     'relative_install_path' => '../../phpstan-doctrine',
     'extra' => 
     array (
@@ -41,7 +41,7 @@ final class GeneratedConfig
   ),
   'phpstan/phpstan-symfony' => 
   array (
-    'install_path' => '/var/www/vhosts/alpha.se7enx.com/doc/repos/cjw-exponential-platform-nexus-starter--composer211/vendor/phpstan/phpstan-symfony',
+    'install_path' => '/root/cjw-adv/cjw-exponential-platform-nexus-starter/vendor/phpstan/phpstan-symfony',
     'relative_install_path' => '../../phpstan-symfony',
     'extra' => 
     array (

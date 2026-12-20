@@ -2,6 +2,7 @@
 /**
  * File containing the eZURLAlias class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -129,6 +130,16 @@ class eZURLAliasML extends eZPersistentObject
      * @var string|null
      */
     private static $charset = null;
+
+    /**
+     * Per-request cache of MongoDB URL alias segment lookups, used by translate().
+     * A static property (not a function static) so a persistent worker starts
+     * each request empty: new, renamed and moved aliases are seen, and the
+     * cache cannot grow for the life of the worker.
+     *
+     * @var array
+     */
+    private static $mongoSegmentCache = array();
 
     public function __construct( $row )
     {
@@ -269,6 +280,9 @@ class eZURLAliasML extends eZPersistentObject
     */
     function store( $fieldFilters = null )
     {
+        // Any change to the alias rows makes the memo stale.
+        self::$PathByActionListCache = array();
+
         if ( $this->ID === null )
         {
             $this->ID = self::getNewID();
@@ -286,7 +300,7 @@ class eZURLAliasML extends eZPersistentObject
             $this->IsOriginal = true;
         if ( $this->Action == "nop:" ) // nop entries can always be replaced
             $this->IsOriginal = false;
-        if ( strlen( $this->ActionType ) == 0 )
+        if ( strlen( (string)$this->ActionType ) == 0 )
         {
             if ( preg_match( "#^(.+):#", $this->Action, $matches ) )
                 $this->ActionType = $matches[1];
@@ -325,12 +339,18 @@ class eZURLAliasML extends eZPersistentObject
      \param $parentID ID of the parent element
      \param $textMD5  MD5 of the lowercase version of the text, see eZURLAliasML::strtolower().
      \param $language The language entry to remove, can be a string with the locale or a language object (eZContentLanguage).
+     \return false when no entry matched or the language does not exist
      */
     public static function removeSingleEntry( $parentID, $textMD5, $language )
     {
+        self::$PathByActionListCache = array();
+
         $parentID = (int)$parentID;
         if ( !is_object( $language ) )
             $language = eZContentLanguage::fetchByLocale( $language );
+        // A locale the site does not have has no entry to remove.
+        if ( !$language instanceof eZContentLanguage )
+            return false;
         $languageID = (int)$language->attribute( 'id' );
         $db = eZDB::instance();
 
@@ -367,10 +387,11 @@ class eZURLAliasML extends eZPersistentObject
                   'lang_mask' => [ '$bitsAnySet' => $languageID ] ],
                 [ '$set' => [ 'lang_mask' => $newMask ] ]
             );
-            // Delete entries with zero effective lang_mask (no languages remaining)
+            // Delete entries with zero effective lang_mask (no languages remaining): 0 or the always-available bit
+            // alone (a bitmask of $bitsAllClear must not be negative, so ~1 matched nothing)
             $db->deleteWhere( 'ezurlalias_ml',
                 [ 'parent' => $parentID, 'text_md5' => $textMD5,
-                  'lang_mask' => [ '$bitsAllClear' => ~1 ] ]
+                  'lang_mask' => [ '$in' => [ 0, 1 ] ] ]
             );
             return;
         }
@@ -510,7 +531,11 @@ class eZURLAliasML extends eZPersistentObject
                         $languageName = false, $linkID = false, $alwaysAvailable = false, $rootID = false,
                         $cleanupElements = true, $autoAdjustName = false, $reportErrors = true, $aliasRedirects = true )
     {
-        $path = eZURLAliasML::cleanURL( $path );
+        // An absolute URL pasted as the alias (https://www.example.com/news) is stored as its path (news), not as the
+        // elements "https", "noname2", "www-example-com" and "news". One without a path stays as it was: the empty
+        // path is the root node's entry, never something a pasted address may replace.
+        $pathOfURL = eZURLAliasML::cleanURL( eZURLAliasML::stripURLOrigin( $path ) );
+        $path = $pathOfURL !== '' ? $pathOfURL : eZURLAliasML::cleanURL( $path );
         if ( $languageName === false )
         {
             $languageName = eZContentLanguage::topPriorityLanguage();
@@ -529,6 +554,11 @@ class eZURLAliasML extends eZPersistentObject
         $languageMask = $languageID;
         if ( $alwaysAvailable )
             $languageMask |= 1;
+        // Set before the MongoDB branch, which stores new entries with it too
+        $alwaysMask = $alwaysAvailable ? 1 : 0;
+        // The action type (eznode of eznode:59) of the entries the MongoDB branch stores; that branch runs before the
+        // action is checked below, and stored null as action_type when an existing entry was made the original
+        $actionName = preg_match( "#^(.+):(.+)$#", (string)$action, $actionMatches ) ? $actionMatches[1] : '';
 
         $path = eZURLAliasML::cleanURL( $path );
         $elements = explode( '/', $path );
@@ -654,10 +684,24 @@ class eZURLAliasML extends eZPersistentObject
                         $existingEntryId = (int)$actionRows[0]['id'];
                         if ( $existingEntryId != $curElementID )
                         {
-                            $db->mongoUpdateOne( 'ezurlalias_ml',
+                            // A reused placeholder hands the rows below it on, unless another row shares its ID
+                            $handOn = false;
+                            $reusedRow = self::childRow( $db, $parentID, $textMD5str );
+                            if ( is_array( $reusedRow ) and $reusedRow['action'] === 'nop:' )
+                            {
+                                $handOn = self::isOnlyRowOfItsID( $db, $reusedRow );
+                                if ( $handOn === null ) return eZURLAliasML::dbError( $db );
+                            }
+                            $res = $db->mongoUpdateOne( 'ezurlalias_ml',
                                 [ 'parent' => (int)$parentID, 'text_md5' => $textMD5str ],
                                 [ '$set' => [ 'id' => $existingEntryId ] ]
                             );
+                            if ( $res === false ) return eZURLAliasML::dbError( $db );
+                            if ( $handOn )
+                            {
+                                $res = self::moveRowsBelow( $db, $curElementID, $existingEntryId, false, 0 );
+                                if ( $res !== true ) return $res;
+                            }
                             $curElementID = $existingEntryId;
                         }
                     }
@@ -715,20 +759,10 @@ class eZURLAliasML extends eZPersistentObject
                     [ '$set' => [ 'link' => $newElementID, 'is_alias' => 0, 'is_original' => 0 ] ]
                 );
 
-                // Reparent children of old locations to the new element
-                $oldParentRows = $db->aggregate( 'ezurlalias_ml', [
-                    [ '$match'   => [ 'action' => $action, 'is_alias' => 0,
-                                      '$or' => [ [ 'parent' => [ '$ne' => (int)$parentID ] ], [ 'text_md5' => [ '$ne' => $textMD5str ] ] ] ] ],
-                    [ '$project' => [ '_id' => 0, 'id' => 1 ] ],
-                ] );
-                foreach ( $oldParentRows as $oldRow )
-                {
-                    $oldPID = (int)$oldRow['id'];
-                    $db->mongoUpdateMany( 'ezurlalias_ml',
-                        [ 'parent' => $oldPID, 'lang_mask' => [ '$bitsAnySet' => (int)$languageID ] ],
-                        [ '$set' => [ 'parent' => $newElementID ] ]
-                    );
-                }
+                // Move the rows below the old entries of this action to the new entry. Rows that collide with
+                // an existing row are resolved one by one; two live subtrees are not merged.
+                $res = self::moveChildEntries( $db, $action, $languageID, $newElementID );
+                if ( $res !== true ) return $res;
             }
             else
             {
@@ -815,8 +849,10 @@ class eZURLAliasML extends eZPersistentObject
                             'text'        => $newText,
                             'action'      => $action,
                             'action_type' => $actionName,
-                            'is_alias'    => $aliasRedirects ? 1 : 0,
+                            // an alias as the SQL branch stores it: always an alias, which redirects or not
+                            'is_alias'    => 1,
                             'is_original' => 1,
+                            'alias_redirects' => $aliasRedirects ? 1 : 0,
                         ] ]
                     );
                     $newElementID = $curElementID;
@@ -831,8 +867,9 @@ class eZURLAliasML extends eZPersistentObject
                         'lang_mask' => $languageID | $alwaysMask,
                         'action'    => $action,
                     ) );
-                    if ( $aliasRedirects )
-                        $element->IsAlias = 1;
+                    // always an alias (one that does not redirect was stored as a history entry of the name)
+                    $element->IsAlias = 1;
+                    $element->AliasRedirects = $aliasRedirects ? 1 : 0;
                     $element->store();
                     $newElementID   = (int)$element->attribute( 'id' );
                     $createdElement = $element;
@@ -899,9 +936,8 @@ class eZURLAliasML extends eZPersistentObject
         $actionName  = $matches[1];
         $actionValue = $matches[2];
         $existingElementID = null;
-        $alwaysMask = $alwaysAvailable ? 1 : 0;
 
-        $actionStr = $db->escapeString( $action );
+        $actionStr = $db->databaseName() === 'mongo' ? $action : $db->escapeString( $action );
         $actionTypeStr = $db->escapeString( $actionName );
 
         $createdElement = null;
@@ -985,11 +1021,27 @@ class eZURLAliasML extends eZPersistentObject
 
                     if ( $existingEntryId != $curElementID )
                     {
+                        // A reused placeholder hands the rows below it on, unless another row shares its ID
+                        $reusedRows = $db->arrayQuery( "SELECT * FROM ezurlalias_ml " .
+                                                       "WHERE parent = $parentID AND text_md5 = {$textMD5}" );
+                        if ( !is_array( $reusedRows ) ) return eZURLAliasML::dbError( $db );
+                        $handOn = false;
+                        if ( count( $reusedRows ) > 0 and $reusedRows[0]['action'] === 'nop:' )
+                        {
+                            $handOn = self::isOnlyRowOfItsID( $db, $reusedRows[0] );
+                            if ( $handOn === null ) return eZURLAliasML::dbError( $db );
+                        }
+
                         // move history entry to the same id
                         $query = "UPDATE ezurlalias_ml SET id = {$existingEntryId} " .
                                  "WHERE parent = $parentID AND text_md5 = {$textMD5}";
                         $res = $db->query( $query );
                         if ( !$res ) return eZURLAliasML::dbError( $db );
+                        if ( $handOn )
+                        {
+                            $res = self::moveRowsBelow( $db, $curElementID, $existingEntryId, false, 0 );
+                            if ( $res !== true ) return $res;
+                        }
                         $curElementID = $existingEntryId;
                     }
                 }
@@ -1016,9 +1068,10 @@ class eZURLAliasML extends eZPersistentObject
             }
             $createdPath[] = $newText;
 
-            // OMS-urlalias-fix: MongoDB-only — mark old entries as history and reparent children.
-            // For SQL databases (mysql, postgresql, sqlite) this is handled by the existing
-            // SQL-based cleanup that follows; skip the mongo-specific aggregate/mongoUpdateMany calls.
+            // OMS-urlalias-fix: mark the old entries of this action and language as history
+            // entries and reparent their children. MongoDB uses its own calls (the MongoDB
+            // branch at the top of this method returns before reaching this point); every SQL
+            // driver (MySQL, PostgreSQL, SQLite, Oracle) runs the SQL step in the else branch.
             if ( $db->databaseName() === 'mongo' )
             {
             // Entries with same action, same language bit, is_original=1, is_alias=0, different position
@@ -1107,6 +1160,82 @@ class eZURLAliasML extends eZPersistentObject
                 );
             }
             } // end if mongo
+            else
+            {
+            // OMS-urlalias-fix: We want to retain the lang_mask of url entries, but mark others as history elements is_original = 0
+            // Furthermore this change is not performed on custom alias entries.
+            $bitAnd = $db->bitAnd( 'lang_mask', $languageID );
+
+            // First we look at the entries to mark as history entries, if an entry comprise more languages, it must not be set as history element.
+            $query = "SELECT * FROM ezurlalias_ml " .
+                     "WHERE action = '{$actionStr}' AND ({$bitAnd} > 0) AND is_original = 1 AND is_alias = 0 AND (parent != $parentID OR text_md5 != {$textMD5})";
+            $toBeUpdated = $db->arrayQuery( $query );
+
+            // 0. Check if the entry to be updated represents multiple languages:
+            // IF YES:
+            //  1. "Downgrade" existing entry, by removing the active translation's language id from the language_mask.
+            // IF NO:
+            //  1. Mark entry as a history entry
+
+            if ( count( $toBeUpdated ) > 0 )
+            {
+                $languageMask = $toBeUpdated[0]['lang_mask'];
+                if ( ( $languageMask & ~( $languageID | 1 ) ) != 0 )
+                {
+                    // "Composite entry", downgrade current entry
+                    $currentEntry = new eZURLAliasML( $toBeUpdated[0] );
+                    $currentEntry->LangMask = (int)$currentEntry->LangMask & ~$languageID;
+                    $currentEntry->store();
+                }
+                else
+                {
+                    // Mark as history element.
+                    $query = "UPDATE ezurlalias_ml SET is_original = 0 " .
+                             "WHERE action = '{$actionStr}' AND ({$bitAnd} > 0) AND is_original = 1 AND is_alias = 0 AND (parent != $parentID OR text_md5 != {$textMD5})";
+                    $res = $db->query( $query );
+                    if ( !$res ) return eZURLAliasML::dbError( $db );
+                }
+            }
+
+            // OMS-urlalias-fix: instead entries without language we look at history elements with same action (and language)
+            // Look for other nodes with the same action and language
+            // if found make then link to the new entry
+            $bitAnd = $db->bitAnd( 'lang_mask', $languageID );
+            $query = "SELECT * FROM ezurlalias_ml " .
+                     "WHERE action = '{$actionStr}' AND ({$bitAnd} > 0) AND is_original = 0 AND (parent != $parentID OR text_md5 != {$textMD5})";
+            $rows = $db->arrayQuery( $query );
+            foreach ( $rows as $row )
+            {
+                $idtmp = (int)$row['id'];
+                if ( $idtmp == $newElementID )
+                {
+                    $idtmp = self::getNewID();
+                }
+                $parentIDTmp = (int)$row['parent'];
+                $textMD5Tmp = eZURLAliasML::md5( $db, $row['text'] );
+
+                // OMS-urlalias-fix: We do not touch the lang_mask here
+                $res = $db->query( "UPDATE ezurlalias_ml SET id = {$idtmp}, link = {$newElementID}, is_alias = 0, is_original = 0 " .
+                                   "WHERE parent = {$parentIDTmp} AND text_md5 = {$textMD5Tmp}" );
+                if ( !$res ) return eZURLAliasML::dbError( $db );
+            }
+
+            // Look for other nodes which is a link for the current action
+            // if found make then link to the new entry
+            // OMS-urlalias-fix: We only want to update the links of entries within the same language.
+            // Also, only to be applied on normal entries, not custom aliases
+            $bitAnd = $db->bitAnd( 'lang_mask', $languageID );
+            $query = "UPDATE ezurlalias_ml SET link = {$newElementID}, is_alias = 0, is_original = 0 " .
+                     "WHERE action = '{$actionStr}' AND is_original = 0 AND is_alias = 0 AND ({$bitAnd} > 0) AND (parent != $parentID OR text_md5 != {$textMD5})";
+            $res = $db->query( $query );
+            if ( !$res ) return eZURLAliasML::dbError( $db );
+
+
+            // Move the rows below the old entries of this action to the new entry. Rows that collide with
+            // an existing row are resolved one by one; two live subtrees are not merged.
+            $res = self::moveChildEntries( $db, $action, $languageID, $newElementID );
+            if ( $res !== true ) return $res;
+            } // end else (SQL)
         }
         else
         {
@@ -1262,6 +1391,325 @@ class eZURLAliasML extends eZPersistentObject
                       'error_number'  => $db->errorNumber(),
                       'path' => null,
                       'element' => null );
+    }
+
+    /*!
+     \static
+     \private
+
+     Moves the rows below the old entries of \a $action in the language \a $languageID to the entry
+     \a $newElementID. An old entry gives up its rows unless another action has a live entry with the same ID
+     in that language (or always available): after a reused history entry that ID is shared, and the rows below it
+     belong to the other entry.
+
+     \return true, or the structure of dbError()
+    */
+    static private function moveChildEntries( $db, $action, $languageID, $newElementID )
+    {
+        $newElementID = (int)$newElementID;
+        $languageID = (int)$languageID;
+        $mongo = $db->databaseName() === 'mongo';
+
+        if ( $mongo )
+        {
+            $rows = $db->aggregate( 'ezurlalias_ml', array(
+                array( '$match'   => array( 'action' => $action, 'is_alias' => 0, 'id' => array( '$ne' => $newElementID ) ) ),
+                array( '$project' => array( '_id' => 0, 'id' => 1 ) ) ) );
+        }
+        else
+        {
+            $actionStr = $db->escapeString( $action );
+            $rows = $db->arrayQuery( "SELECT DISTINCT id FROM ezurlalias_ml " .
+                                     "WHERE action = '{$actionStr}' AND is_alias = 0 AND id != {$newElementID}" );
+        }
+        if ( !is_array( $rows ) ) return self::dbError( $db );
+
+        $oldIDs = array();
+        foreach ( $rows as $row )
+            $oldIDs[(int)$row['id']] = true;
+
+        foreach ( array_keys( $oldIDs ) as $oldID )
+        {
+            // A live entry of another action with this ID, in the language or always available
+            if ( $mongo )
+            {
+                $owners = $db->aggregate( 'ezurlalias_ml', array(
+                    array( '$match' => array( 'id' => $oldID, 'link' => $oldID,
+                                              'action' => array( '$nin' => array( $action, 'nop:' ) ),
+                                              'lang_mask' => array( '$bitsAnySet' => $languageID | 1 ) ) ),
+                    array( '$limit' => 1 ) ) );
+            }
+            else
+            {
+                $bitAnd = $db->bitAnd( 'lang_mask', $languageID | 1 );
+                $owners = $db->arrayQuery( "SELECT id FROM ezurlalias_ml " .
+                                           "WHERE id = {$oldID} AND link = id AND action != '{$actionStr}' AND action != 'nop:' " .
+                                           "AND ({$bitAnd} > 0)", array( 'limit' => 1 ) );
+            }
+            if ( !is_array( $owners ) ) return self::dbError( $db );
+            if ( count( $owners ) > 0 ) continue;
+
+            $res = self::moveRowsBelow( $db, $oldID, $newElementID, $languageID, 0, $action );
+            if ( $res !== true ) return $res;
+        }
+        return true;
+    }
+
+    /*!
+     \static
+     \private
+
+     Moves the rows with the parent \a $fromID to the parent \a $toID. \a $languageID restricts the move to the
+     rows that have the language, \c false moves the rows of all languages. A row whose text the target already
+     has is not moved when the row at the target is live or in use. A row at the target that is stale (a history
+     row with nothing below it and nothing pointing to it) is deleted and the moving row takes its place. A
+     placeholder that no other row shares gives way, at the target or among the moving rows: it is deleted and the
+     rows below it move below the other row's link, one level deeper in \a $depth, up to the maximum path depth. A
+     moving row that stays gives a warning when it is live or has rows below it. \a $action is the action whose
+     entry the rows move to, it is named in that warning.
+
+     \return true, or the structure of dbError()
+    */
+    static private function moveRowsBelow( $db, $fromID, $toID, $languageID, $depth = 0, $action = '' )
+    {
+        $fromID = (int)$fromID;
+        $toID = (int)$toID;
+        $mongo = $db->databaseName() === 'mongo';
+
+        // The texts of the rows that move, and of the rows at the target (the key ignores the language)
+        $moving = self::childTextHashes( $db, $fromID, $languageID );
+        $existing = self::childTextHashes( $db, $toID, false );
+        if ( $moving === false or $existing === false ) return self::dbError( $db );
+
+        $kept = array();
+        foreach ( array_intersect( $moving, $existing ) as $textMD5 )
+        {
+            $moveRow = self::childRow( $db, $fromID, $textMD5 );
+            $targetRow = self::childRow( $db, $toID, $textMD5 );
+            if ( !is_array( $moveRow ) or !is_array( $targetRow ) ) return self::dbError( $db );
+
+            // A placeholder that no other row shares gives way: the rows below it move on
+            $giveWay = null;
+            if ( $targetRow['action'] === 'nop:' )
+            {
+                $alone = self::isOnlyRowOfItsID( $db, $targetRow );
+                if ( $alone === null ) return self::dbError( $db );
+                if ( $alone ) $giveWay = $targetRow;
+            }
+
+            if ( $giveWay === null and self::isStaleRow( $targetRow ) and $targetRow['action'] !== 'nop:' )
+            {
+                $inUse = self::hasDependentRows( $db, (int)$targetRow['id'], true );
+                if ( $inUse === null ) return self::dbError( $db );
+                if ( !$inUse )
+                {
+                    $res = self::deleteChildRow( $db, $toID, $textMD5 );
+                    if ( $res !== true ) return $res;
+                    continue;
+                }
+            }
+
+            if ( $giveWay === null and $moveRow['action'] === 'nop:' )
+            {
+                $alone = self::isOnlyRowOfItsID( $db, $moveRow );
+                if ( $alone === null ) return self::dbError( $db );
+                if ( $alone ) $giveWay = $moveRow;
+            }
+
+            if ( $giveWay !== null )
+            {
+                if ( $depth + 1 >= self::maxPathDepth() )
+                {
+                    eZDebug::writeWarning( "The URL alias placeholder '{$giveWay['text']}' (element {$giveWay['id']}) keeps its rows: " .
+                                           "handing them on would go deeper than the maximum path depth", __METHOD__ );
+                    $kept[] = $textMD5;
+                    continue;
+                }
+                $res = self::deleteChildRow( $db, (int)$giveWay['parent'], $textMD5 );
+                if ( $res !== true ) return $res;
+                // The rows below the placeholder move below the link of the row that stays
+                if ( $giveWay === $targetRow )
+                    $res = self::moveRowsBelow( $db, (int)$targetRow['id'], (int)$moveRow['link'], false, $depth + 1, $action );
+                else
+                    $res = self::moveRowsBelow( $db, (int)$moveRow['id'], (int)$targetRow['link'], false, $depth + 1, $action );
+                if ( $res !== true ) return $res;
+                continue;
+            }
+
+            $kept[] = $textMD5;
+            $hasRows = self::hasDependentRows( $db, (int)$moveRow['id'], false );
+            if ( $hasRows === null ) return self::dbError( $db );
+            if ( (int)$moveRow['link'] === (int)$moveRow['id'] or $hasRows )
+            {
+                eZDebug::writeWarning( "The URL alias element '{$moveRow['text']}' ({$moveRow['action']}, element {$moveRow['id']}) " .
+                                       "stays below the old element {$fromID}: the new element {$toID} of '{$action}' already has that text " .
+                                       "({$targetRow['action']}, element {$targetRow['id']})", __METHOD__ );
+            }
+        }
+
+        if ( $mongo )
+        {
+            $filter = array( 'parent' => $fromID );
+            if ( $languageID !== false )
+                $filter['lang_mask'] = array( '$bitsAnySet' => (int)$languageID );
+            if ( count( $kept ) > 0 )
+                $filter['text_md5'] = array( '$nin' => $kept );
+            $res = $db->mongoUpdateMany( 'ezurlalias_ml', $filter, array( '$set' => array( 'parent' => $toID ) ) );
+        }
+        else
+        {
+            $query = "UPDATE ezurlalias_ml SET parent = {$toID} WHERE parent = {$fromID}";
+            if ( $languageID !== false )
+                $query .= " AND (" . $db->bitAnd( 'lang_mask', (int)$languageID ) . " > 0)";
+            if ( count( $kept ) > 0 )
+            {
+                $list = array();
+                foreach ( $kept as $textMD5 )
+                    $list[] = "'" . $db->escapeString( $textMD5 ) . "'";
+                $query .= " AND text_md5 NOT IN (" . implode( ', ', $list ) . ")";
+            }
+            $res = $db->query( $query );
+        }
+        if ( $res === false ) return self::dbError( $db );
+        return true;
+    }
+
+    /*!
+     \static
+     \private
+
+     \return the \c text_md5 values of the rows with the parent \a $parentID that have the language
+             \a $languageID (\c false for every language), or \c false if the read failed
+    */
+    static private function childTextHashes( $db, $parentID, $languageID )
+    {
+        if ( $db->databaseName() === 'mongo' )
+        {
+            $match = array( 'parent' => (int)$parentID );
+            if ( $languageID !== false )
+                $match['lang_mask'] = array( '$bitsAnySet' => (int)$languageID );
+            $rows = $db->aggregate( 'ezurlalias_ml', array(
+                array( '$match'   => $match ),
+                array( '$project' => array( '_id' => 0, 'text_md5' => 1 ) ) ) );
+            if ( !is_array( $rows ) ) return false;
+            $hashes = array();
+            foreach ( $rows as $row )
+                $hashes[] = (string)$row['text_md5'];
+            return $hashes;
+        }
+
+        $query = "SELECT text_md5 FROM ezurlalias_ml WHERE parent = " . (int)$parentID;
+        if ( $languageID !== false )
+            $query .= " AND (" . $db->bitAnd( 'lang_mask', (int)$languageID ) . " > 0)";
+        $hashes = $db->arrayQuery( $query, array( 'column' => 'text_md5' ) );
+        return is_array( $hashes ) ? $hashes : false;
+    }
+
+    /*!
+     \static
+     \private
+
+     \return the row with the parent \a $parentID and the text hash \a $textMD5, or \c false if there is none
+             or the read failed
+    */
+    static private function childRow( $db, $parentID, $textMD5 )
+    {
+        if ( $db->databaseName() === 'mongo' )
+        {
+            $rows = $db->aggregate( 'ezurlalias_ml', array(
+                array( '$match' => array( 'parent' => (int)$parentID, 'text_md5' => $textMD5 ) ),
+                array( '$limit' => 1 ) ) );
+        }
+        else
+        {
+            $rows = $db->arrayQuery( "SELECT * FROM ezurlalias_ml WHERE parent = " . (int)$parentID .
+                                     " AND text_md5 = '" . $db->escapeString( $textMD5 ) . "'" );
+        }
+        return is_array( $rows ) && count( $rows ) > 0 ? $rows[0] : false;
+    }
+
+    /*!
+     \static
+     \private
+
+     Deletes the row with the parent \a $parentID and the text hash \a $textMD5.
+
+     \return true, or the structure of dbError()
+    */
+    static private function deleteChildRow( $db, $parentID, $textMD5 )
+    {
+        if ( $db->databaseName() === 'mongo' )
+            $res = $db->deleteWhere( 'ezurlalias_ml', array( 'parent' => (int)$parentID, 'text_md5' => $textMD5 ) );
+        else
+            $res = $db->query( "DELETE FROM ezurlalias_ml WHERE parent = " . (int)$parentID .
+                               " AND text_md5 = '" . $db->escapeString( $textMD5 ) . "'" );
+        return $res === false ? self::dbError( $db ) : true;
+    }
+
+    /*!
+     \static
+     \private
+
+     \return true if no other row has the ID of \a $row or links to it (the rows below that ID are then the
+             row's own); \c false if there is one; \c null if the read failed
+    */
+    static private function isOnlyRowOfItsID( $db, array $row )
+    {
+        $id = (int)$row['id'];
+        if ( $db->databaseName() === 'mongo' )
+        {
+            $rows = $db->aggregate( 'ezurlalias_ml', array(
+                array( '$match' => array( '$or' => array( array( 'id' => $id ), array( 'link' => $id ) ) ) ),
+                array( '$limit' => 2 ) ) );
+        }
+        else
+        {
+            $rows = $db->arrayQuery( "SELECT parent, text_md5 FROM ezurlalias_ml WHERE id = {$id} OR link = {$id}",
+                                     array( 'limit' => 2 ) );
+        }
+        if ( !is_array( $rows ) ) return null;
+        foreach ( $rows as $other )
+        {
+            if ( (int)$other['parent'] !== (int)$row['parent'] or (string)$other['text_md5'] !== (string)$row['text_md5'] )
+                return false;
+        }
+        return true;
+    }
+
+    /*!
+     \static
+     \private
+
+     \return true if the row is stale: a placeholder or a history row (it links to another element)
+    */
+    static private function isStaleRow( array $row )
+    {
+        return $row['action'] == 'nop:' or (int)$row['link'] != (int)$row['id'];
+    }
+
+    /*!
+     \static
+     \private
+
+     \return true if a row has the parent \a $id, or, with \a $countLinks, a row links to \a $id; \c false if
+             there is none; \c null if the read failed
+    */
+    static private function hasDependentRows( $db, $id, $countLinks )
+    {
+        $id = (int)$id;
+        if ( $db->databaseName() === 'mongo' )
+        {
+            $match = $countLinks ? array( '$or' => array( array( 'parent' => $id ), array( 'link' => $id ) ) )
+                                 : array( 'parent' => $id );
+            $rows = $db->aggregate( 'ezurlalias_ml', array( array( '$match' => $match ), array( '$limit' => 1 ) ) );
+        }
+        else
+        {
+            $where = $countLinks ? "parent = {$id} OR link = {$id}" : "parent = {$id}";
+            $rows = $db->arrayQuery( "SELECT id FROM ezurlalias_ml WHERE {$where}", array( 'limit' => 1 ) );
+        }
+        if ( !is_array( $rows ) ) return null;
+        return count( $rows ) > 0;
     }
 
     /*!
@@ -1496,11 +1944,107 @@ class eZURLAliasML extends eZPersistentObject
      */
     static public function fetchPathByActionList( $actionName, $actionValues, $locale = null )
     {
+        // The same path is asked for many times while one page renders - once
+        // per link to a node, and again for every ancestor of it. On MongoDB
+        // each call is a round trip, and the front page was spending a third
+        // of its query budget re-answering questions it had already answered.
+        // Same inputs, same answer, and the cache lives only for this request.
+        $memoKey = null;
+        if ( is_array( $actionValues ) && $actionValues )
+        {
+            $memoKey = $actionName . '|' . (string) $locale . '|' . implode( ',', $actionValues );
+            if ( array_key_exists( $memoKey, self::$PathByActionListCache ) )
+                return self::$PathByActionListCache[$memoKey];
+        }
+
+        $result = self::computePathByActionList( $actionName, $actionValues, $locale );
+
+        if ( $memoKey !== null )
+            self::$PathByActionListCache[$memoKey] = $result;
+
+        return $result;
+    }
+
+    /** Per-request memo for fetchPathByActionList(); cleared by expireCache(). */
+    static public $PathByActionListCache = array();
+
+    static protected function computePathByActionList( $actionName, $actionValues, $locale = null )
+    {
         if ( !is_array( $actionValues ) || count( $actionValues ) == 0 )
         {
             eZDebug::writeError( "Action values array must not be empty", __METHOD__ );
             return null;
         }
+        list( $actionMap, $objects ) = self::loadActionRows( $actionName, $actionValues );
+        return self::composePathByActionList( $actionName, $actionValues, $actionMap, $objects, $locale );
+    }
+
+    /**
+     * Fills the per-request memo of fetchPathByActionList() for the URL aliases of several nodes at once (a page of
+     * a list): the alias rows and the objects of every node on their paths are read in two queries, instead of two
+     * per node, and each path is then made exactly as fetchPathByActionList() makes it. eZContentObjectTreeNode::
+     * urlAlias() of these nodes then reads from memory.
+     *
+     * @param eZContentObjectTreeNode[] $nodes
+     * @return int how many paths were made
+     */
+    static public function primePathsForNodes( array $nodes )
+    {
+        $contentRootID = (int)eZINI::instance( 'content.ini' )->variable( 'NodeSettings', 'RootNode' );
+        $requests = array();
+        foreach ( $nodes as $node )
+        {
+            if ( !$node instanceof eZContentObjectTreeNode || (int)$node->attribute( 'node_id' ) === $contentRootID )
+                continue;
+            $pathArray = $node->pathArray();
+            array_shift( $pathArray );
+            if ( $pathArray )
+                $requests[] = array( $pathArray, $node->CurrentLanguage );
+        }
+        return self::primePathLists( $requests );
+    }
+
+    /**
+     * primePathsForNodes() for paths given as data: each entry is array( path node ids without node 1, language ),
+     * as eZContentObjectTreeNode::pathWithNames() asks fetchPathByActionList() for them. Paths already in the memo are
+     * skipped; the rest are read in two queries.
+     *
+     * @param array $requests
+     * @return int how many paths were made
+     */
+    static public function primePathLists( array $requests )
+    {
+        $lists = array();
+        $union = array();
+        foreach ( $requests as $request )
+        {
+            if ( !is_array( $request ) || empty( $request[0] ) || !is_array( $request[0] ) )
+                continue;
+            list( $pathArray, $locale ) = array( $request[0], isset( $request[1] ) ? $request[1] : null );
+            $memoKey = 'eznode|' . (string)$locale . '|' . implode( ',', $pathArray );
+            if ( array_key_exists( $memoKey, self::$PathByActionListCache ) || isset( $lists[$memoKey] ) )
+                continue;
+            $lists[$memoKey] = array( $pathArray, $locale );
+            foreach ( $pathArray as $value )
+                $union[(string)$value] = $value;
+        }
+        if ( !$lists )
+            return 0;
+        list( $actionMap, $objects ) = self::loadActionRows( 'eznode', array_values( $union ) );
+        foreach ( $lists as $memoKey => $list )
+            self::$PathByActionListCache[$memoKey] = self::composePathByActionList( 'eznode', $list[0], $actionMap, $objects, $list[1] );
+        return count( $lists );
+    }
+
+    /**
+     * The alias rows of the actions (grouped by action) and the objects of the nodes they name.
+     *
+     * @param string $actionName
+     * @param array $actionValues
+     * @return array array( action => rows, node id => eZContentObject )
+     */
+    static protected function loadActionRows( $actionName, array $actionValues )
+    {
         $db = eZDB::instance();
         $actionList = array();
         foreach ( $actionValues as $i => $value )
@@ -1515,8 +2059,30 @@ class eZURLAliasML extends eZPersistentObject
             $actionStrings = [];
             foreach ( $actionValues as $value )
                 $actionStrings[] = $actionName . ':' . $value;
+
+            // The same language filter $filterSQL applies above. Without it
+            // the rows of languages this siteaccess does not serve came back
+            // too, and the loop below - which only ever matches a prioritised
+            // language - fell through to "no row was chosen" for every
+            // German-only node instead of returning quietly the way the SQL
+            // path does. $convert keeps a mask stored as a string or left
+            // null from breaking the comparison.
+            $languageMask = 1; // 1 - always available objects
+            foreach ( eZContentLanguage::prioritizedLanguages() as $language )
+                $languageMask += (int) $language->attribute( 'id' );
+
             $rows = $db->aggregate( 'ezurlalias_ml', [
-                [ '$match' => [ 'action' => [ '$in' => $actionStrings ], 'is_original' => 1, 'is_alias' => 0 ] ],
+                [ '$match' => [
+                    'action' => [ '$in' => $actionStrings ],
+                    'is_original' => 1,
+                    'is_alias' => 0,
+                    '$expr' => [ '$gt' => [
+                        [ '$bitAnd' => [
+                            [ '$convert' => [ 'input' => '$lang_mask', 'to' => 'long',
+                                              'onError' => 0, 'onNull' => 0 ] ],
+                            $languageMask ] ],
+                        0 ] ],
+                ] ],
                 [ '$project' => [ '_id' => 0, 'id' => 1, 'parent' => 1, 'lang_mask' => 1, 'text' => 1, 'action' => 1 ] ],
             ] );
             if ( $rows === false ) $rows = [];
@@ -1534,7 +2100,21 @@ class eZURLAliasML extends eZPersistentObject
                 $actionMap[$action] = array();
             $actionMap[$action][] = $row;
         }
+        return array( $actionMap, $objects );
+    }
 
+    /**
+     * The path of the actions from the rows of loadActionRows() (which may hold the rows of other actions too).
+     *
+     * @param string $actionName
+     * @param array $actionValues
+     * @param array $actionMap
+     * @param array $objects
+     * @param string|null $locale
+     * @return string|null
+     */
+    static protected function composePathByActionList( $actionName, array $actionValues, array $actionMap, $objects, $locale = null )
+    {
         if ( $locale !== null && is_string( $locale ) && !empty( $locale ) )
         {
             $selectedLanguage = eZContentLanguage::fetchByLocale( $locale );
@@ -1550,15 +2130,64 @@ class eZURLAliasML extends eZPersistentObject
 
         $path = array();
         $lastID = false;
-        foreach ( $actionValues as $actionValue )
+        $orderedActionValues = array_values( $actionValues );
+        foreach ( $orderedActionValues as $actionIndex => $actionValue )
         {
             $action = $actionName . ":" . $actionValue;
             if ( !isset( $actionMap[$action] ) )
             {
+                // An ancestor above the aliased tree owns no alias row of its
+                // own: the multisite installer hands the empty root element to
+                // the siteaccess home node, which leaves the content root
+                // without one. Such an ancestor contributes nothing to the
+                // path, so skip it rather than throwing the path away - doing
+                // the latter made every link on the site fall back to
+                // content/view/full/<id>.
+                //
+                // Only while nothing has been chosen yet: a gap in the middle
+                // of a path really does mean the path cannot be built.
+                if ( !$path && $lastID === false )
+                    continue;
+
 //                eZDebug::writeError( "The action '{$action}' was not found in the database for the current language language filter, cannot calculate path." );
                 return null;
             }
             $actionRows = $actionMap[$action];
+
+            // A node can own more than one alias row. A site's home node owns
+            // both the empty root element and its own named one, and both
+            // carry a bit of the prioritised language, so the language
+            // preference below picks whichever came back first. Picking the
+            // empty one leaves $lastID pointing at a row that none of the
+            // children hang off, the chain check further down then rejects the
+            // whole path, and every link on the site falls back to
+            // content/view/full/<id>.
+            //
+            // Narrow the candidates to the rows the next element actually
+            // hangs off before choosing between them, and only when that
+            // leaves something - a path whose last element is the home node
+            // still resolves to the empty root element, which is correct.
+            if ( count( $actionRows ) > 1 && isset( $orderedActionValues[$actionIndex + 1] ) )
+            {
+                $nextAction = $actionName . ":" . $orderedActionValues[$actionIndex + 1];
+                if ( isset( $actionMap[$nextAction] ) )
+                {
+                    $nextParents = array();
+                    foreach ( $actionMap[$nextAction] as $nextRow )
+                        $nextParents[(int)$nextRow['parent']] = true;
+
+                    $chained = array();
+                    foreach ( $actionRows as $row )
+                    {
+                        if ( isset( $nextParents[(int)$row['id']] ) )
+                            $chained[] = $row;
+                    }
+
+                    if ( $chained )
+                        $actionRows = $chained;
+                }
+            }
+
             $defaultRow = null;
             foreach( $prioritizedLanguages as $language )
             {
@@ -1658,16 +2287,72 @@ class eZURLAliasML extends eZPersistentObject
      === ==== ====== =========== ==========
      \endcode
      */
+    /**
+     * The rows fetchByPath()'s join returns (e0_id, e0_link, e0_text ..., and for the last element e<n>_parent,
+     * e<n>_lang_mask, e<n>_action), read with single-table queries, one element at a time: each element under the
+     * link of the one before it, in the prioritised languages, compared by text_md5 as the join compares. For an
+     * engine that translates no join (MongoDB). At most 100 rows.
+     *
+     * @param eZDBInterface $db
+     * @param string[] $elements
+     * @return array
+     */
+    static protected function fetchPathRowsElementByElement( $db, array $elements )
+    {
+        $mask = 1;
+        foreach ( eZContentLanguage::prioritizedLanguages() as $language )
+            $mask += (int)$language->attribute( 'id' );
+        $partials = array( array( 'row' => array(), 'parent' => 0 ) );
+        $last = count( $elements ) - 1;
+        foreach ( $elements as $i => $element )
+        {
+            $md5 = md5( eZURLAliasML::strtolower( $element ) );
+            $next = array();
+            foreach ( $partials as $partial )
+            {
+                $rows = $db->arrayQuery( 'SELECT id, parent, lang_mask, text, action, link FROM ezurlalias_ml WHERE parent = ' . (int)$partial['parent']
+                                         . " AND text_md5 = '" . $db->escapeString( $md5 ) . "' AND lang_mask & " . (int)$mask . ' > 0' );
+                foreach ( is_array( $rows ) ? $rows : array() as $row )
+                {
+                    $pathRow = $partial['row'];
+                    $table = 'e' . $i;
+                    $pathRow[$table . '_id'] = $row['id'];
+                    $pathRow[$table . '_link'] = $row['link'];
+                    $pathRow[$table . '_text'] = $row['text'];
+                    if ( $i === $last )
+                    {
+                        $pathRow[$table . '_parent'] = $row['parent'];
+                        $pathRow[$table . '_lang_mask'] = $row['lang_mask'];
+                        $pathRow[$table . '_action'] = $row['action'];
+                    }
+                    $next[] = array( 'row' => $pathRow, 'parent' => (int)$row['link'] );
+                    if ( count( $next ) >= 100 )
+                        break 2;
+                }
+            }
+            if ( !$next )
+                return array();
+            $partials = $next;
+        }
+        $pathRows = array();
+        foreach ( $partials as $partial )
+            $pathRows[] = $partial['row'];
+        return $pathRows;
+    }
+
     static public function fetchByPath( $uriString, $glob = false )
     {
         $uriString = eZURLAliasML::cleanURL( $uriString );
 
-        $db = eZDB::instance();
         if ( $uriString == '' && $glob !== false )
             $elements = array();
         else
             $elements = explode( '/', $uriString );
         $len      = count( $elements );
+        // One self-join per element: a path deeper than any alias can be is not looked up at all
+        if ( $len + ( $glob !== false ? 1 : 0 ) > self::maxPathDepth() )
+            return array();
+        $db = eZDB::instance();
         $i = 0;
         $selects = array();
         $tables  = array();
@@ -1700,9 +2385,18 @@ class eZURLAliasML extends eZPersistentObject
             ++$i;
         }
         $elementOffset = $i - 1;
-        $query = "SELECT DISTINCT " . join( ", ", $selects ) . " FROM " . join( ", ", $tables ) . " WHERE " . join( " AND ", $conds );
-
-        $pathRows = $db->arrayQuery( $query );
+        if ( $db->databaseName() === 'mongo' && $glob === false )
+        {
+            // the MongoDB driver translates no join: the same rows, one element at a time
+            $pathRows = self::fetchPathRowsElementByElement( $db, $elements );
+        }
+        else
+        {
+            $query = "SELECT DISTINCT " . join( ", ", $selects ) . " FROM " . join( ", ", $tables ) . " WHERE " . join( " AND ", $conds );
+            $pathRows = $db->arrayQuery( $query );
+        }
+        if ( !is_array( $pathRows ) )
+            $pathRows = array();
         $elements = array();
         if ( count( $pathRows ) > 0 )
         {
@@ -1810,6 +2504,19 @@ class eZURLAliasML extends eZPersistentObject
             $nodeID = eZURLAliasML::nodeIDFromAction( $urlAliasMLList[0]->Action );
 
         return $nodeID;
+    }
+
+    /**
+     * The deepest path translate() and fetchByPath() look up: site.ini [URLTranslator] MaxPathDepth (default 30, at
+     * least 1). Each element of a path is one self-join of ezurlalias_ml.
+     *
+     * @return int
+     */
+    static public function maxPathDepth()
+    {
+        $ini = eZINI::instance();
+        $depth = $ini->hasVariable( 'URLTranslator', 'MaxPathDepth' ) ? (int)$ini->variable( 'URLTranslator', 'MaxPathDepth' ) : 30;
+        return $depth > 0 ? $depth : 30;
     }
 
     /*!
@@ -1948,6 +2655,11 @@ class eZURLAliasML extends eZPersistentObject
             }
         }
 
+        // One self-join per element: a request for /a/b/c/... deeper than any alias can be is not an alias, and the
+        // query for it is not run (a crawler with endless paths kept the database busy with joins of dozens of tables)
+        if ( substr_count( $internalURIString, '/' ) + 1 > self::maxPathDepth() )
+            return false;
+
         $db = eZDB::instance();
 
         if ( $db->databaseName() !== 'mongo' )
@@ -1998,9 +2710,9 @@ class eZURLAliasML extends eZPersistentObject
         {
             // Iterative per-segment lookup: mirrors the MySQL multi-table JOIN
             // by walking the parent→link chain one path segment at a time.
-            // Static cache avoids repeated MongoDB round-trips for the same
-            // (parent, text_md5) pair within one PHP request (e.g. admin nav links).
-            static $mongoSegmentCache = [];
+            // self::$mongoSegmentCache avoids repeated MongoDB round-trips for the
+            // same (parent, text_md5) pair within one request (e.g. admin nav links).
+            $mongoSegmentCache =& self::$mongoSegmentCache;
 
             $elements = explode( '/', $internalURIString );
             $len      = count( $elements );
@@ -2144,9 +2856,11 @@ class eZURLAliasML extends eZPersistentObject
                     }
                     else
                     {
+                        // The action has no original URL to redirect to, so the alias is served as a
+                        // non-redirecting one.
                         $id        = false;
-                        $uriString = 'error/301';
-                        $return    = join( "/", $pathData );
+                        $uriString = eZURLAliasML::actionToUrl( $action );
+                        $return    = true;
                     }
                 }
                 else
@@ -2372,8 +3086,8 @@ class eZURLAliasML extends eZPersistentObject
         }
 
         $exclude = $ini->hasVariable( 'SiteAccessSettings', 'PathPrefixExclude' )
-            ? $ini->variable( 'SiteAccessSettings', 'PathPrefixExclude' )
-            : false;
+            ? (array)$ini->variable( 'SiteAccessSettings', 'PathPrefixExclude' )
+            : array();
         foreach ( $exclude as $item )
         {
             $escapedItem = preg_quote( $item, '#' );
@@ -2383,8 +3097,9 @@ class eZURLAliasML extends eZPersistentObject
             }
         }
 
+        // The prefix is a whole first path element: "Shop" is removed from "Shop/a" and "Shop", not from "Shopping/a".
         $escapedPrefix = preg_quote( $prefix, '#' );
-        $modifiedUriString = preg_replace( "#^$escapedPrefix/?#i", '', $uriString );
+        $modifiedUriString = preg_replace( "#^$escapedPrefix(/|$)#i", '', $uriString );
         return $modifiedUriString === null ? $uriString : $modifiedUriString;
     }
 
@@ -2739,6 +3454,24 @@ class eZURLAliasML extends eZPersistentObject
         return trim( $url, '/ ' );
     }
 
+    /**
+     * The path of an absolute URL: "https://www.example.com:8443/news/item?x=1#top" gives "/news/item". The scheme,
+     * the host, the port, the query and the fragment are not part of a URL alias. Anything that does not start with
+     * a scheme and "://" is returned as it is, so a relative path such as "news/item" or "a:b/c" is unchanged.
+     *
+     * @param string $url
+     * @return string
+     */
+    static public function stripURLOrigin( $url )
+    {
+        $url = (string)$url;
+        if ( preg_match( '#^\s*[a-z][a-z0-9+.\-]*://[^/?\#]*([^?\#]*)#i', $url, $match ) )
+        {
+            return $match[1];
+        }
+        return $url;
+    }
+
     /*!
      \static
      Transform a semi-valid url into one that can be stored in the url-alias system.
@@ -2851,7 +3584,23 @@ class eZURLAliasML extends eZPersistentObject
         $ini = eZINI::instance();
         $group = $ini->variable( 'URLTranslator', 'TransformationGroup' );
 
+        $text = $urlElement;
         $urlElement = $trans->transformByGroup( $urlElement, $group );
+        // #16650: under TransformationGroup=urlalias a title in a script without a transliteration table lost all
+        // its letters, measured: Arabic 'دليل المستخدم', Chinese '用户手册', Thai, Devanagari, Georgian gave '',
+        // so the alias became node_<id>, noname1 or _1. When the configured group leaves no letter of a title
+        // that has letters, that title alone is converted with [URLTranslator] ScriptFallbackTransformationGroup.
+        // Titles that keep a letter (Latin, Cyrillic, Greek, Hebrew, mixed titles) give the same alias as before.
+        // The IRI group lets control and format characters (NUL, U+202E, U+200B, U+FEFF) and < > " { } | \ ^ `
+        // through, so they are removed first; the zero-width (non-)joiner U+200C/U+200D stays, Persian needs it.
+        $fallbackGroup = $ini->hasVariable( 'URLTranslator', 'ScriptFallbackTransformationGroup' )
+            ? trim( (string)$ini->variable( 'URLTranslator', 'ScriptFallbackTransformationGroup' ) ) : '';
+        if ( $fallbackGroup !== '' && $fallbackGroup !== $group
+             && preg_match( '/\p{L}/u', $urlElement ) !== 1 && preg_match( '/\p{L}/u', $text ) === 1 )
+        {
+            $text = preg_replace( array( '/(?![\x{200C}\x{200D}])[\p{Cc}\p{Cf}]/u', '/[<>"{}|\\\\^`]/' ), array( '', ' ' ), $text );
+            $urlElement = $trans->transformByGroup( $text, $fallbackGroup );
+        }
         if ( strlen( $urlElement ) == 0 )
         {
             if ( $defaultValue === false )

@@ -404,7 +404,7 @@ return array (
     'given' => 'All git out|Fixin\' to',
     'name' => 'Texas',
     'native' => 'Texas',
-    'rule' => 'Rule ',
+    'rule' => 'Rule',
     'scenario' => 'All hat and no cattle',
     'scenario_outline' => 'Busy as a hound in flea season|Serious as a snake bite',
     'then' => 'There’s no tree but bears some fruit',
@@ -461,18 +461,18 @@ return array (
   'fa' => 
   array (
     'and' => '*|و',
-    'background' => 'زمینه',
+    'background' => 'پیش زمینه|مقدمات|زمینه',
     'but' => 'اما|*',
     'examples' => 'نمونه ها',
-    'feature' => 'وِیژگی',
-    'given' => 'با فرض|*',
+    'feature' => 'قابلیت|ویژگی',
+    'given' => 'با در نظر گرفتن|فرض کنید|با فرض|*',
     'name' => 'Persian',
     'native' => 'فارسی',
-    'rule' => 'Rule',
+    'rule' => 'قانون',
     'scenario' => 'سناریو|مثال',
     'scenario_outline' => 'الگوی سناریو',
-    'then' => 'آنگاه|*',
-    'when' => 'هنگامی|*',
+    'then' => 'انتظار می رود|آنگاه|سپس|*',
+    'when' => 'هنگامی|وقتی|*',
   ),
   'fi' => 
   array (
