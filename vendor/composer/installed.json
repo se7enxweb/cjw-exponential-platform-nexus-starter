@@ -11144,17 +11144,17 @@
         },
         {
             "name": "se7enxweb/exp_find",
-            "version": "v3.0.21",
-            "version_normalized": "3.0.21.0",
+            "version": "v3.0.22",
+            "version_normalized": "3.0.22.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/se7enxweb/exp_find.git",
-                "reference": "ff7fc0137e79a3cef6ebe7a4002d4a952b274418"
+                "reference": "d5af9db9d8ea33a29d6297ced0db44f2a216586b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/se7enxweb/exp_find/zipball/ff7fc0137e79a3cef6ebe7a4002d4a952b274418",
-                "reference": "ff7fc0137e79a3cef6ebe7a4002d4a952b274418",
+                "url": "https://api.github.com/repos/se7enxweb/exp_find/zipball/d5af9db9d8ea33a29d6297ced0db44f2a216586b",
+                "reference": "d5af9db9d8ea33a29d6297ced0db44f2a216586b",
                 "shasum": ""
             },
             "require": {
@@ -11168,8 +11168,8 @@
                 "se7enxweb/ezfind": "self.version",
                 "se7enxweb/ezfind-ls": "self.version"
             },
-            "time": "2026-12-20T09:50:33+00:00",
-            "published-time": "2026-12-20T09:55:41+00:00",
+            "time": "2026-12-20T19:35:36+00:00",
+            "published-time": "2026-12-20T19:35:46+00:00",
             "type": "exponential-extension",
             "extra": {
                 "exponential": {
@@ -11196,13 +11196,13 @@
                     "homepage": "https://github.com/ezsystems/ezfind/contributors"
                 }
             ],
-            "description": "exp_find: Apache Solr search for Exponential, the continuation of eZ Find, with relevance ranking, highlighting, facets, spell checking, search suggestions, elevation and more-like-this.",
+            "description": "Exponential Find (exp_find): Apache Solr search for Exponential, with relevance ranking, highlighting, facets, spell checking, search suggestions, elevation and more-like-this.",
             "homepage": "https://github.com/se7enxweb/exp_find",
             "keywords": [
                 "exp_find",
                 "exponential",
+                "exponential-find",
                 "extension",
-                "ezfind",
                 "facets",
                 "full-text",
                 "search",
@@ -13946,12 +13946,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/se7enxweb/exponential.git",
-                "reference": "2e5ccc13fafcf8af9756750ae3554db0fe8dcfd5"
+                "reference": "2a9b93f4740fa1410bd2aa92b22818bf0527fece"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/se7enxweb/exponential/zipball/2e5ccc13fafcf8af9756750ae3554db0fe8dcfd5",
-                "reference": "2e5ccc13fafcf8af9756750ae3554db0fe8dcfd5",
+                "url": "https://api.github.com/repos/se7enxweb/exponential/zipball/2a9b93f4740fa1410bd2aa92b22818bf0527fece",
+                "reference": "2a9b93f4740fa1410bd2aa92b22818bf0527fece",
                 "shasum": ""
             },
             "require": {
@@ -14062,8 +14062,8 @@
                 "symfony/notifier": "User notifications are delivered through Symfony Notifier ^5.4 || ^6.4 || ^7.4 || ^8.0 (system notices, the admin bell, email, browser, log and the outward chat, SMS and push channels). It is optional: without it nothing is delivered, every recipient is reported as skipped (notifier_missing), the cron part skips, and every other part of Exponential works as before; projects on Symfony 3.4 (Exponential Platform Legacy 2.5) cannot install it. A project created from the kernel (composer create-project, the Exponential installer) requires it on creation; elsewhere install it with: composer require symfony/notifier (doc/eng-us/guides/user-notifications-developer.md)",
                 "webonyx/graphql-php": "The GraphQL API (/api/graphql, Setup > GraphQL, exp:graphql:*) runs on webonyx/graphql-php ^15.32.3. It is optional: without it the API reports the library missing and every other part of Exponential works as before. Install it with: composer require webonyx/graphql-php:^15.32.3 (doc/eng-us/features/6.0/graphql.md)"
             },
-            "time": "2026-12-20T19:15:13+00:00",
-            "published-time": "2026-12-20T19:15:18+00:00",
+            "time": "2026-12-20T23:13:41+00:00",
+            "published-time": "2026-12-20T23:13:47+00:00",
             "default-branch": true,
             "type": "ezpublish-legacy",
             "extra": {
@@ -24534,17 +24534,17 @@
         },
         {
             "name": "smarty/smarty",
-            "version": "v5.9.1",
-            "version_normalized": "5.9.1.0",
+            "version": "v5.9.5",
+            "version_normalized": "5.9.5.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/smarty-php/smarty.git",
-                "reference": "0bf498be1fa80e71de6c0ad4cfb4b724e59ad21e"
+                "reference": "9ec3f10379582ca3623859c64f99ff978a49fa96"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/smarty-php/smarty/zipball/0bf498be1fa80e71de6c0ad4cfb4b724e59ad21e",
-                "reference": "0bf498be1fa80e71de6c0ad4cfb4b724e59ad21e",
+                "url": "https://api.github.com/repos/smarty-php/smarty/zipball/9ec3f10379582ca3623859c64f99ff978a49fa96",
+                "reference": "9ec3f10379582ca3623859c64f99ff978a49fa96",
                 "shasum": ""
             },
             "require": {
@@ -24555,8 +24555,8 @@
                 "phpunit/phpunit": "^8.5 || ^7.5",
                 "smarty/smarty-lexer": "^4.0.2"
             },
-            "time": "2026-11-27T09:56:25+00:00",
-            "published-time": "2026-11-27T10:36:55+00:00",
+            "time": "2026-12-20T23:30:20+00:00",
+            "published-time": "2026-12-20T23:32:11+00:00",
             "type": "library",
             "extra": {
                 "branch-alias": {
@@ -24602,7 +24602,7 @@
             "support": {
                 "forum": "https://github.com/smarty-php/smarty/discussions",
                 "issues": "https://github.com/smarty-php/smarty/issues",
-                "source": "https://github.com/smarty-php/smarty/tree/v5.9.1"
+                "source": "https://github.com/smarty-php/smarty/tree/v5.9.5"
             },
             "funding": [
                 {

@@ -3,7 +3,7 @@
         'name' => 'se7enxweb/cjw-exponential-platform-nexus',
         'pretty_version' => 'dev-master',
         'version' => 'dev-master',
-        'reference' => '97037f433a85273f4b5bac02dd3c1178214624b4',
+        'reference' => 'b25d0c0af6c3b1a9effe8ce94385a0efeed25359',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(
@@ -426,7 +426,7 @@
         'ezsystems/ezfind-ls' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v3.0.21',
+                0 => 'v3.0.22',
             ),
         ),
         'ezsystems/ezplatform-http-cache' => array(
@@ -1855,7 +1855,7 @@
         'se7enxweb/cjw-exponential-platform-nexus' => array(
             'pretty_version' => 'dev-master',
             'version' => 'dev-master',
-            'reference' => '97037f433a85273f4b5bac02dd3c1178214624b4',
+            'reference' => 'b25d0c0af6c3b1a9effe8ce94385a0efeed25359',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(
@@ -2008,9 +2008,9 @@
             'dev_requirement' => false,
         ),
         'se7enxweb/exp_find' => array(
-            'pretty_version' => 'v3.0.21',
-            'version' => '3.0.21.0',
-            'reference' => 'ff7fc0137e79a3cef6ebe7a4002d4a952b274418',
+            'pretty_version' => 'v3.0.22',
+            'version' => '3.0.22.0',
+            'reference' => 'd5af9db9d8ea33a29d6297ced0db44f2a216586b',
             'type' => 'exponential-extension',
             'install_path' => __DIR__ . '/../../ezpublish_legacy/extension/ezfind',
             'aliases' => array(),
@@ -2334,7 +2334,7 @@
         'se7enxweb/exponential' => array(
             'pretty_version' => 'dev-main',
             'version' => 'dev-main',
-            'reference' => '2e5ccc13fafcf8af9756750ae3554db0fe8dcfd5',
+            'reference' => '2a9b93f4740fa1410bd2aa92b22818bf0527fece',
             'type' => 'ezpublish-legacy',
             'install_path' => __DIR__ . '/../../ezpublish_legacy',
             'aliases' => array(
@@ -2519,13 +2519,13 @@
         'se7enxweb/ezfind' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v3.0.21',
+                0 => 'v3.0.22',
             ),
         ),
         'se7enxweb/ezfind-ls' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v3.0.21',
+                0 => 'v3.0.22',
             ),
         ),
         'se7enxweb/ezflow' => array(
@@ -3613,9 +3613,9 @@
             'dev_requirement' => false,
         ),
         'smarty/smarty' => array(
-            'pretty_version' => 'v5.9.1',
-            'version' => '5.9.1.0',
-            'reference' => '0bf498be1fa80e71de6c0ad4cfb4b724e59ad21e',
+            'pretty_version' => 'v5.9.5',
+            'version' => '5.9.5.0',
+            'reference' => '9ec3f10379582ca3623859c64f99ff978a49fa96',
             'type' => 'library',
             'install_path' => __DIR__ . '/../smarty/smarty',
             'aliases' => array(),
