@@ -12,7 +12,8 @@
    PHP 8.3, 8.4 or 8.5. The latest version of the 8.5 branch is recommended.
 
    The project ships a `composer.lock`, so every installation gets the same package
-   versions, the Exponential legacy kernel 6.0.14 included.
+   versions. The Exponential legacy kernel always comes from its main branch: the project
+   requires se7enxweb/exponential as dev-main (aliased 6.0.x-dev), never a kernel release.
 
    Note that you will have to increase the default "memory_limit" setting
    which is located in the "php.ini" configuration file to 464 MB or larger. (Don't

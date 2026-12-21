@@ -2,6 +2,7 @@
 /**
  * File containing the eZTemplateLocaleOperator class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -272,6 +273,43 @@ class eZTemplateLocaleOperator
         return $newElements;
     }
 
+    /**
+     * The timestamp maketime and makedate give for the parts hour, minute, second, month, day and year, in this
+     * order, as mktime() takes them. A part that is false or null is not given: the current one is used, as mktime()
+     * does for an argument left out. No part given at all is the current time.
+     *
+     * Both operators also take a dst parameter. It is accepted and ignored: mktime() lost its is_dst argument in
+     * PHP 7.0, and passing it on was an ArgumentCountError. Whether daylight saving time applies follows from the
+     * time zone.
+     *
+     * @param array $parts up to six values: hour, minute, second, month, day, year
+     * @return int
+     */
+    public static function makeTimestamp( array $parts )
+    {
+        $parts = array_values( array_slice( $parts, 0, self::MKTIME_ARGUMENT_COUNT ) );
+        while ( $parts && ( end( $parts ) === false || end( $parts ) === null ) )
+        {
+            array_pop( $parts );
+        }
+        if ( !$parts )
+        {
+            return time();
+        }
+
+        $arguments = array();
+        foreach ( $parts as $part )
+        {
+            $arguments[] = ( $part === false || $part === null ) ? null : (int)$part;
+        }
+        if ( $arguments[0] === null )
+        {
+            // the hour is the one argument of mktime() that cannot be null
+            $arguments[0] = (int)date( 'G' );
+        }
+        return mktime( ...$arguments );
+    }
+
     function makeDateTimeTransformation( $operatorName, &$node, $tpl, &$resourceData,
                                          $element, $lastElement, $elementList, $elementTree, &$parameters )
     {
@@ -284,6 +322,8 @@ class eZTemplateLocaleOperator
         {
             $arguments = array ( 0, 0, 0 );
         }
+        // the last parameter, dst, is never passed on: mktime() takes at most six arguments since PHP 7.0
+        $paramCount = min( $paramCount, self::MKTIME_ARGUMENT_COUNT - count( $arguments ) );
         for ( $i = 0; $i < $paramCount; ++$i )
         {
             if ( $parameters[$i] === null )
@@ -323,7 +363,6 @@ class eZTemplateLocaleOperator
             $code .
             "%tmp2% = getdate( %tmp1% );\n".
             "%tmp3% = date( 'W', %tmp1% );\n".
-            "if ( %tmp2%['wday'] == 0 )\n{\n\t++%tmp3%;\n}\n".
             "%output% = array( 'seconds' => %tmp2%['seconds'],
               'minutes' => %tmp2%['minutes'],
               'hours' => %tmp2%['hours'],
@@ -381,9 +420,8 @@ class eZTemplateLocaleOperator
                 $timestamp = time();
 
             $info = getdate( $timestamp );
+            // the ISO-8601 week number, weeks starting on Monday; weekday stays 0 for Sunday as getdate() gives it
             $week = date( 'W', $timestamp );
-            if ( $info['wday'] == 0 )
-                ++$week;
             $operatorValue = array( 'seconds' => $info['seconds'],
                                     'minutes' => $info['minutes'],
                                     'hours' => $info['hours'],
@@ -397,48 +435,13 @@ class eZTemplateLocaleOperator
         }
         else if ( $operatorName == $this->MakeTimeName )
         {
-            $parameters = array();
-            if ( $namedParameters['hour'] !== false )
-                $parameters[] = $namedParameters['hour'];
-            if ( $namedParameters['minute'] !== false )
-                $parameters[] = $namedParameters['minute'];
-            if ( $namedParameters['second'] !== false )
-                $parameters[] = $namedParameters['second'];
-            if ( $namedParameters['month'] !== false )
-                $parameters[] = $namedParameters['month'];
-            {
-                if ( $namedParameters['day'] !== false )
-                    $parameters[] = $namedParameters['day'];
-                {
-                    if ( $namedParameters['year'] !== false )
-                        $parameters[] = $namedParameters['year'];
-                    {
-                        if ( $namedParameters['dst'] !== false )
-                            $parameters[] = $namedParameters['dst'];
-                    }
-                }
-            }
-
-            $operatorValue = count( $parameters ) == 0 ? time() : call_user_func_array( 'mktime', $parameters );
+            $operatorValue = self::makeTimestamp( array( $namedParameters['hour'], $namedParameters['minute'], $namedParameters['second'],
+                                                         $namedParameters['month'], $namedParameters['day'], $namedParameters['year'] ) );
         }
         else if ( $operatorName == $this->MakeDateName )
         {
-            $parameters = array( 0, 0, 0 );
-            if ( $namedParameters['month'] !== false )
-                $parameters[] = $namedParameters['month'];
-            {
-                if ( $namedParameters['day'] !== false )
-                    $parameters[] = $namedParameters['day'];
-                {
-                    if ( $namedParameters['year'] !== false )
-                        $parameters[] = $namedParameters['year'];
-                    {
-                        if ( $namedParameters['dst'] !== false )
-                            $parameters[] = $namedParameters['dst'];
-                    }
-                }
-            }
-            $operatorValue = call_user_func_array( 'mktime', $parameters );
+            $operatorValue = self::makeTimestamp( array( 0, 0, 0,
+                                                         $namedParameters['month'], $namedParameters['day'], $namedParameters['year'] ) );
         }
         else if ( $operatorName == $this->CurrentDateName )
         {
@@ -515,6 +518,9 @@ class eZTemplateLocaleOperator
     public $DateTimeName;
     public $CurrentDateName;
     public $LocaleFetchName;
+    /// The most arguments mktime() takes: hour, minute, second, month, day, year
+    const MKTIME_ARGUMENT_COUNT = 6;
+
     public $MakeTimeName;
     public $MakeDateName;
     public $GetTimeName;

@@ -2,6 +2,7 @@
 /**
  * File containing the eZInformationCollection class.
  *
+ * @copyright Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
  * @copyright Copyright (C) eZ Systems AS. All rights reserved.
  * @license For full copyright and license information view LICENSE file distributed with this source code.
  * @version //autogentag//
@@ -101,11 +102,21 @@ class eZInformationCollection extends eZPersistentObject
 
         $db = eZDB::instance();
         $db->begin();
+        try
+        {
 
-        $db->query( "DELETE FROM ezinfocollection
+            $db->query( "DELETE FROM ezinfocollection
                      WHERE contentobject_id = '$delID'" );
-        $db->query( "DELETE FROM ezinfocollection_attribute
+            $db->query( "DELETE FROM ezinfocollection_attribute
                      WHERE contentobject_id = '$delID'" );
+        }
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
     }
 
@@ -413,7 +424,7 @@ class eZInformationCollection extends eZPersistentObject
         $valueSQL = "";
         if ( $value !== false )
         {
-            if ( is_integer( $value ) )
+            if ( is_int( $value ) )
             {
                 $valueSQL = " AND data_int='" . $db->escapeString( $value ) . "'";
             }
@@ -423,7 +434,7 @@ class eZInformationCollection extends eZPersistentObject
         if ( $db->databaseName() === 'mongo' )
         {
             $match = [ 'contentobject_attribute_id' => $objectAttributeID ];
-            if ( $value !== false && is_integer( $value ) )
+            if ( $value !== false && is_int( $value ) )
                 $match['data_int'] = (int)$value;
             $rows = $db->aggregate( 'ezinfocollection_attribute', [
                 [ '$match' => $match ],
@@ -782,8 +793,18 @@ class eZInformationCollection extends eZPersistentObject
     {
         $db = eZDB::instance();
         $db->begin();
-        eZInformationCollectionAttribute::cleanup();
-        $db->query( "DELETE FROM ezinfocollection" );
+        try
+        {
+            eZInformationCollectionAttribute::cleanup();
+            $db->query( "DELETE FROM ezinfocollection" );
+        }
+        catch ( Throwable $e )
+        {
+            // nothing of a transaction that failed half way is committed by a later commit()
+            if ( $db->transactionCounter() > 0 )
+                $db->rollback();
+            throw $e;
+        }
         $db->commit();
     }
 

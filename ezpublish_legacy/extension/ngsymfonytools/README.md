@@ -20,3 +20,5 @@ This extension is published under GNU GPLv2 license and as such can be freely us
 ## Project page
 
 You can find the project page on [projects.ez.no](http://projects.ez.no/ngsymfonytools)
+
+**Official status:** Officially Approved for Exponential 6.
