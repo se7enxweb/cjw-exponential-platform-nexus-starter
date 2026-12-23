@@ -3,7 +3,7 @@
         'name' => 'se7enxweb/cjw-exponential-platform-nexus',
         'pretty_version' => 'dev-master',
         'version' => 'dev-master',
-        'reference' => 'b25d0c0af6c3b1a9effe8ce94385a0efeed25359',
+        'reference' => 'f2c2a43e79fa9ab4271a49b054f007531c32fe09',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(
@@ -1855,7 +1855,7 @@
         'se7enxweb/cjw-exponential-platform-nexus' => array(
             'pretty_version' => 'dev-master',
             'version' => 'dev-master',
-            'reference' => 'b25d0c0af6c3b1a9effe8ce94385a0efeed25359',
+            'reference' => 'f2c2a43e79fa9ab4271a49b054f007531c32fe09',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(
@@ -2035,9 +2035,9 @@
             'dev_requirement' => false,
         ),
         'se7enxweb/exp_request_shield' => array(
-            'pretty_version' => 'v0.0.1.23',
-            'version' => '0.0.1.23',
-            'reference' => '3c16e876720227140fe79c2d8de00c70ac8ca730',
+            'pretty_version' => 'v0.0.1.25',
+            'version' => '0.0.1.25',
+            'reference' => '0bd4a342fccca9a0196629b8b804e9f95faba366',
             'type' => 'exponential-extension',
             'install_path' => __DIR__ . '/../../ezpublish_legacy/extension/exp_request_shield',
             'aliases' => array(),
