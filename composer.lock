@@ -14922,16 +14922,16 @@
         },
         {
             "name": "se7enxweb/ezpublish-kernel",
-            "version": "v7.5.44",
+            "version": "v7.5.45",
             "source": {
                 "type": "git",
                 "url": "https://github.com/se7enxweb/ezpublish-kernel.git",
-                "reference": "99e2cb1bb5dd6e125e2bd71bf5b9254cc43276ca"
+                "reference": "8e71e54ac65aa692caf4862581835e857454735b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/se7enxweb/ezpublish-kernel/zipball/99e2cb1bb5dd6e125e2bd71bf5b9254cc43276ca",
-                "reference": "99e2cb1bb5dd6e125e2bd71bf5b9254cc43276ca",
+                "url": "https://api.github.com/repos/se7enxweb/ezpublish-kernel/zipball/8e71e54ac65aa692caf4862581835e857454735b",
+                "reference": "8e71e54ac65aa692caf4862581835e857454735b",
                 "shasum": ""
             },
             "require": {
@@ -14963,7 +14963,7 @@
                 "se7enxweb/sensio-distribution-bundle": "^5.0.22",
                 "se7enxweb/synergy": "~3.4.62",
                 "se7enxweb/templated-uri-bundle": "^3.3.2.4",
-                "se7enxweb/twig": "^2.10",
+                "se7enxweb/twig": "^2.16.7",
                 "sensio/framework-extra-bundle": "^5.2",
                 "symfony-cmf/routing": "^2.1"
             },
@@ -15027,7 +15027,7 @@
             "homepage": "https://ezplatform.com",
             "support": {
                 "issues": "https://github.com/se7enxweb/ezpublish-kernel/issues",
-                "source": "https://github.com/se7enxweb/ezpublish-kernel/tree/v7.5.44"
+                "source": "https://github.com/se7enxweb/ezpublish-kernel/tree/v7.5.45"
             },
             "funding": [
                 {
@@ -15055,8 +15055,8 @@
                     "type": "patreon"
                 }
             ],
-            "time": "2026-12-20T09:03:47+00:00",
-            "published-time": "2026-12-20T09:03:52+00:00"
+            "time": "2026-12-28T01:58:16+00:00",
+            "published-time": "2026-12-28T02:28:18+00:00"
         },
         {
             "name": "se7enxweb/ezstarrating",
