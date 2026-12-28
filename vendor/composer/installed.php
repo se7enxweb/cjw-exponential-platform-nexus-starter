@@ -2529,9 +2529,9 @@
             ),
         ),
         'se7enxweb/ezflow' => array(
-            'pretty_version' => 'v6.1.20',
-            'version' => '6.1.20.0',
-            'reference' => '9d557242631163c303459483297ddee91ace671b',
+            'pretty_version' => 'v6.1.21',
+            'version' => '6.1.21.0',
+            'reference' => 'ef681dcbc45b6209e3510036df999f51eeaf10c5',
             'type' => 'exponential-extension',
             'install_path' => __DIR__ . '/../../ezpublish_legacy/extension/ezflow',
             'aliases' => array(),
@@ -2540,7 +2540,7 @@
         'se7enxweb/ezflow-ls-extension' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v6.1.20',
+                0 => 'v6.1.21',
             ),
         ),
         'se7enxweb/ezgmaplocation' => array(
@@ -3193,9 +3193,9 @@
             'dev_requirement' => false,
         ),
         'se7enxweb/sevenx_smarty' => array(
-            'pretty_version' => 'v1.0.0',
-            'version' => '1.0.0.0',
-            'reference' => '1cda8850e60b2821aba4f280abd3a2c1889cd0d0',
+            'pretty_version' => 'v1.0.1',
+            'version' => '1.0.1.0',
+            'reference' => '0867777cf454820bc950e8a7e4663c347dd07f10',
             'type' => 'exponential-extension',
             'install_path' => __DIR__ . '/../../ezpublish_legacy/extension/sevenx_smarty',
             'aliases' => array(),
