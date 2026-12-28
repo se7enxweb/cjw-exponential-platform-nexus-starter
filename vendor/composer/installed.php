@@ -465,7 +465,7 @@
         'ezsystems/ezpublish-api' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v7.5.44',
+                0 => 'v7.5.45',
             ),
         ),
         'ezsystems/ezpublish-community' => array(
@@ -477,7 +477,7 @@
         'ezsystems/ezpublish-kernel' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v7.5.44',
+                0 => 'v7.5.45',
             ),
         ),
         'ezsystems/ezpublish-legacy-installer' => array(
@@ -489,7 +489,7 @@
         'ezsystems/ezpublish-spi' => array(
             'dev_requirement' => false,
             'replaced' => array(
-                0 => 'v7.5.44',
+                0 => 'v7.5.45',
             ),
         ),
         'ezsystems/ezstudio-cron' => array(
@@ -2803,9 +2803,9 @@
             ),
         ),
         'se7enxweb/ezpublish-kernel' => array(
-            'pretty_version' => 'v7.5.44',
-            'version' => '7.5.44.0',
-            'reference' => '99e2cb1bb5dd6e125e2bd71bf5b9254cc43276ca',
+            'pretty_version' => 'v7.5.45',
+            'version' => '7.5.45.0',
+            'reference' => '8e71e54ac65aa692caf4862581835e857454735b',
             'type' => 'library',
             'install_path' => __DIR__ . '/../se7enxweb/ezpublish-kernel',
             'aliases' => array(),
