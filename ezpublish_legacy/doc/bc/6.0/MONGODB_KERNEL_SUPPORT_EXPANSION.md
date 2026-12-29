@@ -6,7 +6,7 @@
 **MongoDB PHP Driver:** `MongoDB\Client` via Composer (`vendor/autoload.php`)
 **Admin panel:** `https://edit.mongodb.demo.se7enx.com/` — separate docroot at `/var/www/vhosts/mongodb.demo.se7enx.com/doc/edit.mongodb.demo.se7enx.com/`
 **Front site:** `https://mongodb.demo.se7enx.com/` — docroot symlink at `/web/vh/mongodb.demo.se7enx.com/doc/mongodb.demo.se7enx.com/`
-**Login:** admin / publishing$
+**Login:** admin / your-password
 **Error log:** `/var/www/vhosts/mongodb.demo.se7enx.com/logs/edit.mongodb.demo.se7enx.com/error_log`
 
 ---
@@ -1717,7 +1717,7 @@ A `phpunit.xml` split into two suites:
   <php>
     <!-- Override at runtime: TEST_DB_DRIVER=mongo ./vendor/bin/phpunit --testsuite MongoDB -->
     <env name="TEST_DB_DRIVER" value="mysql"/>
-    <env name="TEST_MONGO_URI" value="mongodb://db:publishing$8088@localhost:27017/exp_test"/>
+    <env name="TEST_MONGO_URI" value="mongodb://db:your-password@localhost:27017/exp_test"/>
     <env name="TEST_MYSQL_DSN" value="mysql:host=localhost;dbname=ezpublish_test"/>
   </php>
 
@@ -3331,7 +3331,7 @@ echo "Done."
 After importing, create the indexes that the sevenx_mongodb adapter depends on. Missing indexes cause full collection scans; some queries will be extremely slow on any meaningful data volume.
 
 ```javascript
-// run in: mongosh "mongodb://db:publishing$8088@localhost:27017/exp"
+// run in: mongosh "mongodb://db:your-password@localhost:27017/exp"
 
 // Content object lookups
 db.ezcontentobject.createIndex({ id: 1 }, { unique: true });
@@ -3446,7 +3446,7 @@ SCRIPTS=extension/sevenx_mongodb/bin/mongodb
 
 # 1. Export from MySQL to NDJSON
 bash $SCRIPTS/export_mysql.sh ./json_export
-# (or directly: python3 $SCRIPTS/mysql2ndjson.py --user db --password 'publishing$2099' --db exp --outdir ./json_export)
+# (or directly: python3 $SCRIPTS/mysql2ndjson.py --user db --password 'your-password' --db exp --outdir ./json_export)
 
 # 2. Fix up types (int fields, NULL strings)
 python3 $SCRIPTS/fixup_ndjson.py ./json_export ./json_fixed
@@ -4074,7 +4074,7 @@ OK (55 tests, 109 assertions)
 ### 21.4 `sevenxMongoDBIntegrationTest.php` — Live Integration Tests
 
 **Group tag:** `@group mongodb-live`  
-**Live DB required:** Yes — MongoDB at `mongodb://db:publishing$8088@localhost:27017/exp`
+**Live DB required:** Yes — MongoDB at `mongodb://db:your-password@localhost:27017/exp`
 and MariaDB at `localhost` / user `xa_alpha` / password `db-alpha-2025` / database `xa_alpha`  
 **Test count:** 18 tests, 47 assertions (as of May 2026)
 
